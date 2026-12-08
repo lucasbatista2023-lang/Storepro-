@@ -57,6 +57,7 @@ fi
 rm -rf "${WORK}/extract"
 mkdir -p "${WORK}/extract"
 xorriso -osirrox on -indev "$ISO" -extract /boot/grub/grub.cfg "${WORK}/grub.cfg" >/dev/null 2>&1
+chmod u+w "${WORK}/grub.cfg"
 
 python3 - "${WORK}/grub.cfg" <<'PY'
 import sys
