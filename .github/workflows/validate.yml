@@ -12,7 +12,7 @@ jobs:
       - name: Install ShellCheck
         run: sudo apt-get update && sudo apt-get install -y shellcheck python3-yaml
       - name: Bash syntax and project checks
-        run: ./tests/validate.sh
+        run: bash ./tests/validate.sh
       - name: ShellCheck
         run: find . -type f -name '*.sh' -not -path './.git/*' -print0 | xargs -0 -r shellcheck -S error
       - name: Validate Autoinstall YAML
