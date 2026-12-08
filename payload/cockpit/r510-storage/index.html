@@ -1,0 +1,51 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>StorCore</title>
+  <link rel="stylesheet" href="../base1/patternfly.css">
+  <link rel="stylesheet" href="r510.css">
+  <script src="../base1/cockpit.js"></script>
+  <script src="r510.js"></script>
+</head>
+<body class="pf-v5">
+  <main class="container">
+    <header>
+      <div>
+        <h1>StorCore</h1>
+        <p class="muted">Intelligent Storage Management · Dell R510 Edition</p>
+        <p class="muted">Visão geral do servidor · StorCore 1.8.3-dev-buildfix</p>
+      </div>
+      <button id="refresh" class="pf-v5-c-button pf-m-primary">Atualizar inventário</button>
+    </header>
+    <section class="grid">
+      <article class="card"><h2>Sistema</h2><pre id="system">Consultando...</pre></article>
+      <article class="card"><h2>Discos e volumes</h2><pre id="disks">Consultando...</pre></article>
+      <article class="card"><h2>Controladoras</h2><pre id="controllers">Consultando...</pre></article>
+      <article class="card"><h2>Rede</h2><pre id="network">Consultando...</pre></article>
+      <article class="card"><h2>Serviços</h2><pre id="services">Consultando...</pre></article>
+      <article class="card warning"><h2>Operações administrativas</h2>
+        <p>Esta versão é de inventário. Criação de RAID, filesystem, LUN, cache SSD e alteração de rede ainda não estão habilitadas.</p>
+        <p>Use Storage e Services do Cockpit para as funções suportadas pelo sistema. A integração PERC H700 será validada antes de habilitar escrita.</p>
+      </article>
+
+      <article class="card">
+        <h2>Backup e restauração de configuração</h2>
+        <p>Gera um arquivo com inventário e configurações de RAID, discos, LVM, filesystem, rede, iSCSI, MPIO e tuning. Não copia os dados dos volumes.</p>
+        <label><input type="checkbox" id="encryptBackup" checked> Criptografar backup com GPG (recomendado)</label>
+        <p><input type="password" id="backupPassphrase" autocomplete="new-password" placeholder="Senha de criptografia do backup"></p>
+        <p><button id="createBackup" class="pf-v5-c-button pf-m-primary">Gerar e baixar backup</button></p>
+        <p><button id="uploadDrive" class="pf-v5-c-button">Enviar backup mais recente ao Google Drive</button></p>
+        <p id="backupStatus" role="status">O backup será salvo localmente e poderá ser baixado. Para Google Drive, configure antes o remote criptografado gdrive-crypt no rclone.</p>
+        <hr>
+        <h3>Importar configuração</h3>
+        <input type="file" id="restoreFile" accept=".tar.gz,.gpg">
+        <p><input type="password" id="restorePassphrase" autocomplete="current-password" placeholder="Senha do backup, se criptografado"></p>
+        <p><button id="stageRestore" class="pf-v5-c-button">Enviar e validar arquivo de restauração</button></p>
+        <p>O arquivo será validado e preparado para revisão; não sobrescreve configurações, não recria RAID e não formata discos.</p>
+      </article>
+    </section>
+    <footer>As informações são coletadas por comandos locais de leitura. Nenhum disco é alterado por esta página.</footer>
+  </main>
+</body>
+</html>

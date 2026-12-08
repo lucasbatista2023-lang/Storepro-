@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "tools": {
+    "index": {
+      "label": "StorCore",
+      "order": 1,
+      "keywords": [
+        "storage",
+        "storcore",
+        "raid",
+        "disks",
+        "iscsi"
+      ]
+    }
+  }
+}

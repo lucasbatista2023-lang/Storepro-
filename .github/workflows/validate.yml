@@ -1,0 +1,21 @@
+name: Validate
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  static-checks:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install ShellCheck
+        run: sudo apt-get update && sudo apt-get install -y shellcheck python3-yaml
+      - name: Bash syntax and project checks
+        run: ./tests/validate.sh
+      - name: ShellCheck
+        run: find . -type f -name '*.sh' -not -path './.git/*' -print0 | xargs -0 -r shellcheck -S error
+      - name: Validate Autoinstall YAML
+        run: python3 -c 'import yaml; yaml.safe_load(open("nocloud/user-data", encoding="utf-8"))'
+      - name: Validate Cockpit JavaScript syntax
+        run: node --check payload/cockpit/r510-storage/r510.js

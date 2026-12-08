@@ -1,0 +1,56 @@
+#cloud-config
+autoinstall:
+  version: 1
+
+  # Ubuntu Server 24.04 LTS minimal source. The build script validates this ID
+  # against casper/install-sources.yaml in the supplied official ISO.
+  source:
+    id: ubuntu-server-minimal
+
+  # Keep these steps interactive. In particular, disk selection must be done
+  # by an administrator after identifying the OS SSD by model and serial.
+  interactive-sections:
+    - network
+    - identity
+    - storage
+
+  locale: en_US.UTF-8
+  keyboard:
+    layout: br
+    variant: ""
+  timezone: America/Sao_Paulo
+
+  ssh:
+    install-server: true
+    allow-pw: true
+
+  packages:
+    - cockpit
+    - cockpit-storaged
+    - smartmontools
+    - lvm2
+    - thin-provisioning-tools
+    - targetcli-fb
+    - sysstat
+    - nvme-cli
+    - pciutils
+    - lsscsi
+    - sg3-utils
+    - ethtool
+    - ufw
+    - curl
+    - ca-certificates
+    - jq
+    - gpg
+    - rclone
+    - fio
+
+  late-commands:
+    - curtin in-target --target=/target -- mkdir -p /tmp/r510-bootstrap
+    - cp /cdrom/r510/r510-payload.tar.gz /target/tmp/r510-payload.tar.gz
+    - curtin in-target --target=/target -- tar -xzf /tmp/r510-payload.tar.gz -C /opt
+    - curtin in-target --target=/target -- chmod 0750 /opt/install.sh
+    - curtin in-target --target=/target -- /bin/bash /opt/install.sh
+
+  updates: security
+  shutdown: reboot

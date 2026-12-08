@@ -1,0 +1,54 @@
+name: Publish signed application release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Validate tag and prepare package
+        id: package
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#v}"
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.-]+)?$ ]]
+          [[ "$(tr -d '\r\n' < VERSION)" == "$VERSION" ]]
+          mkdir -p dist/package
+          cp VERSION dist/package/VERSION
+          cp -a payload dist/package/payload
+          tar -C dist/package -czf "dist/storcore-${VERSION}.tar.gz" VERSION payload
+          cd dist
+          sha256sum "storcore-${VERSION}.tar.gz" > SHA256SUMS
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+      - name: Import release signing key
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.STORCORE_RELEASE_GPG_PRIVATE_KEY }}
+          GPG_PASSPHRASE: ${{ secrets.STORCORE_RELEASE_GPG_PASSPHRASE }}
+          GPG_FINGERPRINT: ${{ secrets.STORCORE_RELEASE_GPG_FINGERPRINT }}
+        run: |
+          set -euo pipefail
+          test -n "$GPG_PRIVATE_KEY"
+          test -n "$GPG_PASSPHRASE"
+          test -n "$GPG_FINGERPRINT"
+          printf '%s' "$GPG_PRIVATE_KEY" | gpg --batch --import
+          gpg --batch --list-secret-keys "$GPG_FINGERPRINT" >/dev/null
+          cd dist
+          gpg --batch --yes --pinentry-mode loopback --passphrase "$GPG_PASSPHRASE" \
+            --local-user "$GPG_FINGERPRINT" --armor --detach-sign SHA256SUMS
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/storcore-${{ steps.package.outputs.version }}.tar.gz
+            dist/SHA256SUMS
+            dist/SHA256SUMS.asc

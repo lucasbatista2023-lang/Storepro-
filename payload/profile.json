@@ -1,0 +1,96 @@
+{
+  "product": "StorCore",
+  "version": "1.8.3-dev-buildfix",
+  "os": {
+    "distribution": "Ubuntu Server Minimal",
+    "release": "24.04 LTS",
+    "architecture": "amd64"
+  },
+  "storage": {
+    "os_disk": {
+      "type": "dedicated_ssd",
+      "connection": "motherboard_sata_direct",
+      "purpose": "Ubuntu operating system only",
+      "shared_with_cache": false,
+      "requires_port_and_boot_validation": true
+    },
+    "ssd_cache": {
+      "capacity": "480GB",
+      "connection": "motherboard_sata_direct",
+      "desired_mode": "readwrite",
+      "enabled_at_install": false,
+      "requires_separate_device": true,
+      "requires_validation": [
+        "motherboard_SATA_port_availability",
+        "SATA_controller_mode_and_driver",
+        "device_identity_by_model_serial_WWN",
+        "SSD_endurance_and_PL​​P",
+        "UPS_and_power_loss_recovery",
+        "cache_backend_compatibility",
+        "recovery_and_detach_test"
+      ]
+    }
+  },
+  "network": {
+    "management": {
+      "ports": 1,
+      "speed": "1GbE",
+      "purpose": "Cockpit, SSH and server administration",
+      "separate_from_iscsi": true
+    },
+    "iscsi": {
+      "ports": 4,
+      "speed_each": "1GbE",
+      "topology": "independent_interfaces_for_multipath",
+      "bonding": false,
+      "mpio": "planned",
+      "requires_separate_ip_subnets_or_isolated_vlan_paths": true,
+      "note": "Four 1GbE paths provide path redundancy and may improve aggregate throughput with supported multipath policy and concurrent I/O; do not assume one session gets 4Gbps."
+    },
+    "previous_bonding_choice": "superseded_by_four_dedicated_1GbE_iSCSI_ports_and_one_1GbE_management_port"
+  },
+  "security": {
+    "change_workflow": [
+      "prepare",
+      "review",
+      "master_password_if_disruptive",
+      "confirm",
+      "execute",
+      "verify"
+    ],
+    "master_password_required_for_disruptive_changes": true,
+    "implemented_in_this_release": false
+  },
+  "capabilities": {
+    "cockpit": true,
+    "inventory_read_only": true,
+    "raid_write": false,
+    "filesystem_write": false,
+    "iscsi_write": false,
+    "cache_write": false,
+    "bond_write": false,
+    "nfs": false,
+    "unmap_validation": "planned_not_enabled_until_end_to_end_test",
+    "iscsi_target_production": false
+  },
+  "controllers": {
+    "motherboard_SATA": "both SSDs directly connected; confirm physical ports/controller enumeration on this exact R510",
+    "PERC_H700": "SAS data arrays only; no SSD cache device attached to H700"
+  },
+  "configuration_backup": {
+    "export_from_cockpit_ui": true,
+    "download_from_browser": true,
+    "upload_to_google_drive": "via rclone",
+    "google_drive_encryption": "requires rclone crypt remote named gdrive-crypt",
+    "restore_upload_and_validation_from_ui": true,
+    "automatic_restore_apply": false,
+    "includes_configuration_and_inventory_only": true,
+    "does_not_include_volume_data": true,
+    "automatic_daily_backup": true,
+    "schedule_local_time": "02:00 America/Sao_Paulo",
+    "local_retention_days": 10,
+    "local_gpg_encryption": "AES256",
+    "google_drive_upload_after_backup": true,
+    "upload_failure_keeps_local_backup": true
+  }
+}

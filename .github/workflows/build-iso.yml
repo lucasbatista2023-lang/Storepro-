@@ -1,0 +1,38 @@
+name: Build StorCore OS — Ubuntu 24.04 Minimal ISO
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  build-iso:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Install ISO build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xorriso curl python3 tar gzip file
+      - name: Build custom ISO from official Ubuntu Server ISO
+        run: ./build-iso.sh
+      - name: Verify ISO and checksum
+        run: |
+          test -s dist/storcore-ubuntu-24.04-minimal-amd64.iso
+          test -s dist/storcore-ubuntu-24.04-minimal-amd64.iso.sha256
+          sha256sum -c dist/storcore-ubuntu-24.04-minimal-amd64.iso.sha256
+          xorriso -indev dist/storcore-ubuntu-24.04-minimal-amd64.iso -report_el_torito plain
+      - name: Upload ISO artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: storcore-ubuntu-24.04-minimal-amd64-1.8.3-dev-buildfix
+          path: |
+            dist/*.iso
+            dist/*.sha256
+          if-no-files-found: error
+          retention-days: 14
