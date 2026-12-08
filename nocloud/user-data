@@ -26,7 +26,6 @@ autoinstall:
 
   packages:
     - cockpit
-    - cockpit-storaged
     - smartmontools
     - lvm2
     - thin-provisioning-tools

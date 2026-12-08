@@ -24,6 +24,9 @@ if grep -Eiq '^[[:space:]]*-[[:space:]]*(nfs-kernel-server|nfs-common)([[:space:
 fi
 grep -q 'NFS está fora do escopo' README.md || fail "escopo NFS não documentado"
 grep -q 'interactive-sections:' nocloud/user-data || fail "instalação não está interativa"
+if grep -Eq 'cockpit-storaged' nocloud/user-data payload/install.sh; then
+  fail 'Cockpit storage controls must remain disabled'
+fi
 
 bash -n scripts/storcore-update || fail "sintaxe do updater inválida"
 grep -q 'gpgv --keyring' scripts/storcore-update || fail "updater não verifica assinatura GPG"
