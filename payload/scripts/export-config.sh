@@ -8,6 +8,12 @@ if [[ "${R510_ENCRYPT:-ask}" == "1" ]]; then
   IFS= read -r GPG_PASSPHRASE || { echo "Senha de criptografia não recebida." >&2; exit 1; }
   [[ -n "$GPG_PASSPHRASE" ]] || { echo "Senha de criptografia vazia." >&2; exit 1; }
 fi
+TARGET_CONFIG="/etc/rtslib-fb-target/saveconfig.json"
+[[ -e "$TARGET_CONFIG" ]] || TARGET_CONFIG="/etc/target/saveconfig.json"
+if [[ -s "$TARGET_CONFIG" ]] && grep -Eiq 'chap_password|mutual_password' "$TARGET_CONFIG" && [[ "${R510_ENCRYPT:-ask}" != "1" ]]; then
+  echo "A configuração iSCSI contém segredo CHAP; a exportação exige criptografia GPG." >&2
+  exit 1
+fi
 
 OUT_DIR="${1:-/root}"
 STAMP="$(date +%Y%m%d-%H%M%S)"
@@ -73,7 +79,8 @@ fi
 cp_if_exists /etc/fstab storage/fstab
 cp_if_exists /etc/crypttab storage/crypttab
 cp_if_exists /etc/lvm storage/lvm-config
-cp_if_exists /etc/target iscsi/target-config
+cp_if_exists /etc/rtslib-fb-target iscsi/target-config
+cp_if_exists /etc/target iscsi/legacy-target-config
 cp_if_exists /etc/netplan network/netplan
 cp_if_exists /etc/systemd/network network/systemd-network
 cp_if_exists /etc/sysctl.conf system/sysctl.conf
@@ -86,6 +93,7 @@ cp_if_exists /etc/r510-storage metadata/r510-storage
 if command -v targetcli >/dev/null 2>&1; then
   targetcli ls >"${ROOT}/iscsi/targetcli-tree.txt" 2>&1 || true
   targetcli / saveconfig "${ROOT}/iscsi/targetcli-saveconfig.json" >/dev/null 2>&1 || true
+  chmod 0600 "${ROOT}/iscsi/targetcli-saveconfig.json" 2>/dev/null || true
 fi
 
 # Network and runtime inventory

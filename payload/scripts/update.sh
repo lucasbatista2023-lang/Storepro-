@@ -99,7 +99,7 @@ make_backup() {
   [[ ! -f /etc/r510-storage/profile.json ]] || paths+=(etc/r510-storage/profile.json)
   [[ ! -f /etc/r510-storage/version ]] || paths+=(etc/r510-storage/version)
   local f
-  for f in r510-export-config r510-stage-restore r510-upload-gdrive r510-daily-backup storcore-update r510-update; do
+  for f in r510-export-config r510-stage-restore r510-upload-gdrive r510-daily-backup storcore-update r510-update storcore-storage-ops; do
     [[ ! -e "/usr/local/sbin/$f" ]] || paths+=("usr/local/sbin/$f")
   done
   for f in r510-daily-backup.service r510-daily-backup.timer; do
@@ -125,6 +125,7 @@ install_release() {
   [[ -s "$root/payload/profile.json" ]] || die 'profile.json ausente no pacote.'
   local f
   for f in "$root"/payload/scripts/*.sh; do [[ -e "$f" ]] && bash -n "$f"; done
+  python3 -m py_compile "$root/payload/scripts/storage-ops.py"
   if command -v node >/dev/null 2>&1; then node --check "$cockpit_src/r510.js" >/dev/null; fi
 
   local stage='/usr/share/cockpit/.r510-storage.new'
@@ -153,6 +154,8 @@ install_release() {
     install -m 0750 "$source" "/usr/local/sbin/.${target}.new"
     mv -f "/usr/local/sbin/.${target}.new" "/usr/local/sbin/$target"
   done
+  install -m 0750 "$root/payload/scripts/storage-ops.py" /usr/local/sbin/.storcore-storage-ops.new
+  mv -f /usr/local/sbin/.storcore-storage-ops.new /usr/local/sbin/storcore-storage-ops
   # Preserve existing config/secrets: only update the non-secret profile and version.
   install -m 0640 "$root/payload/profile.json" /etc/r510-storage/profile.json
   if [[ -d "$root/payload/systemd" ]]; then

@@ -59,14 +59,18 @@
       "verify"
     ],
     "master_password_required_for_disruptive_changes": true,
-    "implemented_in_this_release": false
+    "implemented_in_this_release": true,
+    "authorization_scope": "single-use per-operation plan"
   },
   "capabilities": {
     "cockpit": true,
     "inventory_read_only": true,
+    "guarded_empty_disk_to_vg": true,
+    "guarded_lvm_to_iscsi_lun": true,
+    "master_password_setup": true,
     "raid_write": false,
     "filesystem_write": false,
-    "iscsi_write": false,
+    "iscsi_write": true,
     "cache_write": false,
     "bond_write": false,
     "nfs": false,

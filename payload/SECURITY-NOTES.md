@@ -1,6 +1,6 @@
 # Segurança e limites técnicos
 
-- A página StorCore é somente leitura na v1.
+- Inventário permanece somente leitura. Escritas aceitas são limitadas à criação protegida de VG em disco vazio e LUN iSCSI novo.
 - Não há endpoint web privilegiado nem execução arbitrária de comandos.
 - O acesso ao Cockpit usa a autenticação do próprio sistema.
 - Mantenha o Cockpit restrito à LAN por firewall e segmentação de rede.
@@ -14,5 +14,5 @@
 - O appliance é planejado como **iSCSI target** para VMware; não habilitar o serviço open-iscsi initiator como se fosse o target.
 - NFS está fora do escopo desta linha de desenvolvimento.
 - LIO/targetcli, LVM thin provisioning e UNMAP ainda exigem integração e validação ponta a ponta antes de uso em produção.
-- Nenhum comando destrutivo de RAID, disco, PV/VG/LV, filesystem ou LUN pode ser exposto como ação ativa sem revisão de impacto, senha mestre por operação e confirmação explícita.
+- Nenhuma ação destrutiva de RAID, disco, PV/VG/LV, filesystem ou LUN pode ser exposta sem revisão de impacto, senha mestre por operação e confirmação explícita. Exclusão e alteração de objetos existentes continuam indisponíveis.
 - O mecanismo de senha mestre ainda não está implementado nesta versão. Por isso, operações de escrita permanecem desabilitadas.

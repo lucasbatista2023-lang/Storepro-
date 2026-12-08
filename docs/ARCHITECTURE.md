@@ -33,4 +33,4 @@ O SSD de 480 GB permanece reservado. Não ativar read-write cache antes de valid
 
 ## Estado
 
-Esta arquitetura é alvo de desenvolvimento, não evidência de implementação validada. Operações destrutivas devem permanecer bloqueadas até existir autenticação mestre por operação, análise de impacto e testes.
+Criação de VG em disco vazio e LUN iSCSI novo agora usa autorização mestre por operação e plano de impacto. A integração requer validação em host de laboratório com initiator real antes de ser considerada pronta para produção. RAID/PERC, cache SSD, alterações de rede, exclusões e UNMAP permanecem bloqueados.

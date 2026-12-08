@@ -123,7 +123,7 @@ O repositório contém o construtor e os arquivos de configuração. A ISO final
 |---|---|
 | Builder de ISO | Protótipo; precisa de teste com ISO oficial 24.04 atual |
 | Ubuntu Server Minimal | Configurado no Autoinstall |
-| Cockpit | Bootstrap e módulo de inventário inicial |
+| Cockpit | Inventário e fluxo protegido para VG em disco vazio e LUN iSCSI novo |
 | Inventário read-only | Parcial |
 | Backup de configuração | Scripts existentes; validar em instalação limpa |
 | Backup diário / 10 dias | Timer e script presentes; configuração de senha/Drive é manual |
@@ -131,12 +131,12 @@ O repositório contém o construtor e os arquivos de configuração. A ISO final
 | PERC H700 | Inventário somente se ferramenta compatível estiver instalada; integração completa pendente |
 | RAID write / OCE | Não implementado |
 | LVM Thin | Pacotes preparados; criação/gestão de pools não implementada |
-| iSCSI target | Dependências preparadas; configuração de produção não implementada |
+| iSCSI target | Criação protegida com CHAP, ACL de IQN exato e portal em interface sem rota default; requer validação operacional antes de produção |
 | MPIO VMware | Planejado; requer configuração e teste com ESXi e switches |
 | UNMAP / VAAI Delete | Não habilitado; requer validação ponta a ponta |
 | Tuning de kernel | Planejado |
 | Serviços opcionais | Auditoria planejada; nenhuma remoção automática |
-| Senha mestre por operação | Requisito obrigatório, ainda não implementado |
+| Senha mestre por operação | Implementada com scrypt, atraso progressivo e plano single-use; setup não tem reset web |
 | NFS | Fora do escopo |
 
 ## Política de segurança obrigatória
@@ -151,7 +151,7 @@ Qualquer ação que possa perder dados, interromper iSCSI, afetar datastores ou 
 6. Executar somente após todas as verificações passarem.
 7. Verificar o resultado e registrar auditoria.
 
-A senha mestre não deve ser armazenada em texto puro, reutilizada como autorização global ou passada em argumentos visíveis de processos. A autenticação e o mecanismo de autorização ainda não estão implementados. Por isso, as operações de escrita permanecem desabilitadas nesta versão.
+A senha mestre não é armazenada em texto puro, reutilizada como autorização global ou passada em argumentos de processo. O helper root-owned aceita apenas ações predefinidas. RAID/PERC, exclusão, filesystem, alteração de rede, cache, UNMAP e restauração de configuração continuam desabilitados. O fluxo e seus limites estão em [docs/MASTER-PASSWORD.md](docs/MASTER-PASSWORD.md).
 
 ## UNMAP — política do projeto
 
@@ -202,6 +202,10 @@ Executar validações estáticas:
 ```
 
 Antes de qualquer uso real, seguir [`docs/TEST-PLAN.md`](docs/TEST-PLAN.md). Não usar discos com dados importantes durante testes.
+
+## Instalar no Ubuntu já instalado
+
+O artefato `storcore-install-ubuntu-24.04.sh` também é publicado no GitHub Actions. Em um Ubuntu Server 24.04 com acesso à internet, baixe o arquivo e execute `sudo bash storcore-install-ubuntu-24.04.sh`. O instalador adiciona dependências e arquivos da aplicação, não reinstala o sistema nem particiona/formata discos. Após instalar, configure a senha mestre no painel antes de qualquer operação de storage. Consulte [`docs/INSTALL-EXISTING-UBUNTU.md`](docs/INSTALL-EXISTING-UBUNTU.md).
 
 ## Estrutura do repositório
 

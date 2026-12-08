@@ -2,6 +2,7 @@
   "use strict";
   const byId = (id) => document.getElementById(id);
   let latestBackup = null;
+  let pendingPlan = null;
 
   function run(args, options = {}) {
     return cockpit.spawn(args, Object.assign({ err: "message", superuser: "require" }, options));
@@ -11,6 +12,71 @@
     if (el) {
       el.textContent = message;
       el.style.color = isError ? "#c9190b" : "";
+    }
+  }
+  async function storageCall(request) {
+    const out = await run(["/usr/local/sbin/storcore-storage-ops"], { stdin: JSON.stringify(request) });
+    let result;
+    try { result = JSON.parse(out); } catch (_) { throw new Error("Resposta inválida do helper de storage."); }
+    if (result.error) throw new Error(result.error);
+    return result;
+  }
+  async function refreshStorage() {
+    try {
+      const state = await storageCall({ action: "status" });
+      byId("masterState").textContent = state.master_configured ? "Senha mestre configurada. Cada operação pedirá autenticação." : "Senha mestre ainda não configurada.";
+      byId("masterSetup").hidden = state.master_configured;
+      const disks = byId("diskSelect");
+      disks.replaceChildren(new Option("Selecione um disco identificado por serial", ""));
+      state.disks.forEach(d => {
+        const label = `${d.path} · ${d.model || "modelo desconhecido"} · serial ${d.serial || "indisponível"} · ${Math.round(d.size_bytes / 1024 ** 3)} GiB`;
+        disks.add(new Option(label, d.serial || ""));
+      });
+      const vgs = byId("vgSelect");
+      vgs.replaceChildren(new Option("Selecione um grupo StorCore", ""));
+      (state.vgs.report || []).flatMap(r => r.vg || []).filter(v => /^storcore_[a-f0-9]{10}$/.test(v.vg_name.trim())).forEach(v =>
+        vgs.add(new Option(`${v.vg_name.trim()} · ${Number(v.vg_free).toFixed(1)} GiB livres`, v.vg_name.trim())));
+      const portals = byId("portalSelect");
+      portals.replaceChildren(new Option(state.portals.length ? "Selecione uma interface iSCSI isolada" : "Nenhuma interface iSCSI dedicada ativa", ""));
+      state.portals.forEach(p => portals.add(new Option(`${p.address} · ${p.interface}`, p.address)));
+      byId("disks").textContent = JSON.stringify(state.disks, null, 2);
+    } catch (e) {
+      byId("masterState").textContent = "Helper de operações indisponível: " + e.message;
+    }
+  }
+  function showPlan(plan, kind) {
+    pendingPlan = { ...plan, kind };
+    byId("planDetails").textContent = JSON.stringify(plan.details, null, 2) + `\n\nPlano expira em ${plan.expires_in_seconds} segundos. A senha autoriza somente este plano.`;
+    byId("confirmationPhrase").textContent = plan.confirmation;
+    byId("confirmationInput").value = "";
+    byId("masterPassword").value = "";
+    byId("operationStatus").textContent = "";
+    byId("operationReview").hidden = false;
+    document.querySelectorAll(".grid > .card").forEach(card => { if (card.id !== "operationReview") card.classList.add("review-locked"); });
+  }
+  function clearPlan() {
+    pendingPlan = null;
+    byId("masterPassword").value = "";
+    byId("chapPassword").value = "";
+    byId("operationReview").hidden = true;
+    document.querySelectorAll(".review-locked").forEach(card => card.classList.remove("review-locked"));
+  }
+  async function executePlan() {
+    if (!pendingPlan) return;
+    const button = byId("executePlan"); button.disabled = true;
+    try {
+      const request = { action: "execute", token: pendingPlan.token, plan_hash: pendingPlan.plan_hash,
+        confirmation: byId("confirmationInput").value, master_password: byId("masterPassword").value };
+      if (pendingPlan.kind === "lun") request.chap_password = byId("chapPassword").value;
+      const result = await storageCall(request);
+      byId("operationStatus").textContent = result.message;
+      byId("masterPassword").value = ""; byId("chapPassword").value = "";
+      clearPlan(); await refreshStorage();
+    } catch (e) {
+      byId("operationStatus").textContent = e.message;
+    } finally {
+      byId("masterPassword").value = ""; byId("chapPassword").value = "";
+      button.disabled = false;
     }
   }
   async function refresh() {
@@ -110,6 +176,27 @@
       }
     });
     byId("stageRestore").addEventListener("click", stageRestore);
+    byId("saveMaster").addEventListener("click", async () => {
+      const button = byId("saveMaster"); button.disabled = true;
+      try {
+        await storageCall({ action: "setup_master", password: byId("masterNew").value, confirm: byId("masterNewConfirm").value });
+        byId("masterNew").value = ""; byId("masterNewConfirm").value = ""; await refreshStorage();
+      } catch (e) { byId("masterState").textContent = e.message; }
+      finally { button.disabled = false; }
+    });
+    byId("planVg").addEventListener("click", async () => {
+      try { showPlan(await storageCall({ action: "prepare_vg", serial: byId("diskSelect").value }), "vg"); }
+      catch (e) { byId("operationStatus").textContent = e.message; byId("operationReview").hidden = false; }
+    });
+    byId("planLun").addEventListener("click", async () => {
+      try { showPlan(await storageCall({ action: "prepare_lun", vg: byId("vgSelect").value,
+        size_gib: Number(byId("lunSize").value), iqn: byId("targetIqn").value.trim(), initiator: byId("initiatorIqn").value.trim(),
+        portal: byId("portalSelect").value, chap_user: byId("chapUser").value.trim() }), "lun"); }
+      catch (e) { byId("operationStatus").textContent = e.message; byId("operationReview").hidden = false; }
+    });
+    byId("executePlan").addEventListener("click", executePlan);
+    byId("cancelPlan").addEventListener("click", clearPlan);
     refresh();
+    refreshStorage();
   });
 })();

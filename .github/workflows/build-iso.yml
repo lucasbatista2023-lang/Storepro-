@@ -38,3 +38,12 @@ jobs:
             dist/*.sha256
           if-no-files-found: error
           retention-days: 14
+      - name: Package existing-Ubuntu installer
+        run: install -m 0750 scripts/install-storcore.sh dist/storcore-install-ubuntu-24.04.sh
+      - name: Upload Ubuntu application installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: storcore-installer-ubuntu-24.04
+          path: dist/storcore-install-ubuntu-24.04.sh
+          if-no-files-found: error
+          retention-days: 14
