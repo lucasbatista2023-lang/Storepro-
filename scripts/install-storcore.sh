@@ -38,6 +38,7 @@ tar -xzf "$WORK/source.tar.gz" --no-same-owner --no-same-permissions --strip-com
 }
 cp -a "$WORK/source/payload/." "$WORK/payload/"
 chmod 0750 "$WORK/payload/install.sh" "$WORK/payload/scripts/storage-ops.py"
+chmod 0750 "$WORK/payload/scripts/"*.sh
 export STORCORE_PAYLOAD_ROOT="$WORK/payload"
 echo 'Instalando StorCore no Ubuntu existente. Nenhuma partição ou disco será configurado por este instalador.'
 bash "$WORK/payload/install.sh"
