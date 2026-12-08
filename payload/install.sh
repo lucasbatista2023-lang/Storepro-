@@ -7,6 +7,7 @@ echo "=== StorCore bootstrap $(date -Is) ==="
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
 apt-get install --no-install-recommends -y cockpit smartmontools lvm2 thin-provisioning-tools targetcli-fb sysstat nvme-cli pciutils lsscsi sg3-utils ethtool ufw curl ca-certificates jq gpg rclone fio
+systemctl disable --now rtslib-fb-targetctl.service 2>/dev/null || true
 
 install -d -m 0750 /etc/r510-storage /var/lib/r510-storage /var/log/r510-storage
 cat > /etc/r510-storage/version <<'EOF'

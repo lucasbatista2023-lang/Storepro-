@@ -28,6 +28,7 @@ if grep -Eq 'cockpit-storaged' nocloud/user-data payload/install.sh; then
   fail 'Cockpit storage controls must remain disabled'
 fi
 
+grep -Fq 'systemctl disable --now rtslib-fb-targetctl.service' payload/install.sh || fail 'iSCSI target service must remain disabled'
 bash -n scripts/storcore-update || fail "sintaxe do updater inválida"
 grep -q 'gpgv --keyring' scripts/storcore-update || fail "updater não verifica assinatura GPG"
 grep -q 'Build StorCore OS' .github/workflows/build-iso.yml || fail "workflow de build remoto ausente"
