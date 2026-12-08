@@ -3,6 +3,8 @@ name: Build StorCore OS — Ubuntu 24.04 Minimal ISO
 on:
   workflow_dispatch:
   push:
+    branches:
+      - main
     tags:
       - 'v*'
 
