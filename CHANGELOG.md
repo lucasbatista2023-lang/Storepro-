@@ -1,0 +1,26 @@
+# StorCore — Changelog
+
+## 1.8.0-dev — 2026-11-24
+
+- Reorganização inicial para repositório GitHub.
+- Escopo explicitamente focado em iSCSI para VMware; NFS removido do escopo.
+- Builder atualizado para validar a origem `ubuntu-server-minimal` na ISO base.
+- Autoinstall mantém seleção de rede, identidade e disco interativa.
+- Incluída documentação inicial de arquitetura, segurança, senha mestre, backup/restore, UNMAP e plano de testes.
+- Incluídas validações estáticas e workflow básico de CI.
+- Nenhuma operação de escrita em RAID, LVM ou iSCSI foi liberada.
+
+
+## 1.8.2-dev
+
+- Renomeado o produto para StorCore.
+- Dell PowerEdge R510 permanece como primeira plataforma de referência.
+- Repositório, artefatos ISO e pacote de release passam a usar o nome StorCore.
+- Novo comando `storcore-update`; alias `r510-update` mantido para compatibilidade.
+
+- Adicionado mecanismo inicial de atualização da aplicação via GitHub Releases.
+- Atualizações verificam assinatura GPG e SHA256 antes da aplicação.
+- Criado snapshot dos arquivos da aplicação e comando de rollback.
+- Atualização limitada aos arquivos do Cockpit, scripts, perfil e unidades systemd do projeto; não reinicia serviços iSCSI nem altera volumes.
+- Adicionado workflow remoto para construir a ISO em GitHub Actions.
+- Adicionado workflow para publicar releases assinadas (requer secrets GPG).
