@@ -62,11 +62,11 @@ python3 - "${WORK}/grub.cfg" <<'PY'
 import sys
 p = sys.argv[1]
 s = open(p, encoding="utf-8").read()
-needle = "linux /casper/vmlinuz"
-replacement = r"linux /casper/vmlinuz autoinstall ds=nocloud\;s=/cdrom/nocloud/ "
-if needle not in s:
-    raise SystemExit("Não encontrei a linha linux /casper/vmlinuz no GRUB; ISO não modificada.")
-s = s.replace(needle, replacement, 1)
+import re
+pattern = r"(?m)^([ \t]*linux[ \t]+)/casper/vmlinuz(?=[ \t]|$)"
+s, count = re.subn(pattern, r"\1/casper/vmlinuz autoinstall ds=nocloud\;s=/cdrom/nocloud/", s, count=1)
+if count != 1:
+    raise SystemExit("Não encontrei uma linha GRUB de kernel /casper/vmlinuz; ISO não modificada.")
 open(p, "w", encoding="utf-8").write(s)
 PY
 
