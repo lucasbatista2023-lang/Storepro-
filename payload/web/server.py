@@ -74,6 +74,32 @@ def read_system_metrics():
             'memory': {'total_bytes': mem.get('MemTotal', 0), 'available_bytes': mem.get('MemAvailable', 0), 'page_cache_bytes': page_cache},
             'disks': disks, 'network': network}
 
+def read_cooling_sensors():
+    try:
+        proc = subprocess.run(['/usr/bin/ipmitool', '-I', 'open', 'sensor', 'list'], capture_output=True,
+                              text=True, timeout=8, check=False, env={'PATH':'/usr/sbin:/usr/bin:/sbin:/bin','LC_ALL':'C'})
+    except (OSError, subprocess.TimeoutExpired):
+        return {'available': False, 'message': 'Leitura IPMI indisponível.'}
+    if proc.returncode:
+        return {'available': False, 'message': 'O BMC não retornou sensores.'}
+    fans, temperatures = [], []
+    for line in proc.stdout.splitlines():
+        fields = [part.strip() for part in line.split('|')]
+        if len(fields) < 4:
+            continue
+        name, reading, unit, state = fields[:4]
+        if not re.fullmatch(r'-?\d+(?:\.\d+)?', reading):
+            continue
+        value = float(reading)
+        if unit.lower() == 'rpm' and 'fan' in name.lower():
+            fans.append({'name': name, 'rpm': round(value), 'state': state})
+        elif 'temp' in name.lower() and unit.lower() in ('degrees c', 'degree c', 'c'):
+            temperatures.append({'name': name, 'celsius': round(value, 1), 'state': state})
+    fans.sort(key=lambda row: row['name'])
+    temperatures.sort(key=lambda row: row['name'])
+    return {'available': bool(fans or temperatures), 'fans': fans, 'temperatures': temperatures,
+            'message': 'Leitura somente; o StorCore não envia comandos de velocidade ao iDRAC/BMC.'}
+
 class Handler(BaseHTTPRequestHandler):
     server_version = 'StorCoreWeb/1.0'
     def log_message(self, fmt, *args):
@@ -166,7 +192,7 @@ class Handler(BaseHTTPRequestHandler):
                     for key in ('vm.swappiness','vm.dirty_ratio','vm.dirty_background_ratio','net.core.rmem_max','net.core.wmem_max','net.ipv4.tcp_rmem','net.ipv4.tcp_wmem','net.ipv4.tcp_congestion_control'):
                         p = subprocess.run(['/usr/sbin/sysctl','-n',key],capture_output=True,text=True,timeout=5)
                         tuning[key] = p.stdout.strip() if p.returncode == 0 else 'indisponível'
-                    self.send_json(200, {'host': info[0] if info else 'StorCore', 'os': info[1] if len(info)>1 else 'Ubuntu Server', 'kernel': info[2] if len(info)>2 else '', 'uptime': info[3] if len(info)>3 else '', 'disks': json.loads(disks).get('blockdevices', []), 'network': net, 'services': services, 'storage': state, 'tuning': tuning})
+                    self.send_json(200, {'host': info[0] if info else 'StorCore', 'os': info[1] if len(info)>1 else 'Ubuntu Server', 'kernel': info[2] if len(info)>2 else '', 'uptime': info[3] if len(info)>3 else '', 'disks': json.loads(disks).get('blockdevices', []), 'network': net, 'services': services, 'storage': state, 'tuning': tuning, 'cooling': read_cooling_sensors()})
                 except Exception as exc:
                     self.send_json(503, {'error': str(exc)})
                 return

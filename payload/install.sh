@@ -9,7 +9,7 @@ PAYLOAD_ROOT="${STORCORE_PAYLOAD_ROOT:-/opt}"
 echo "=== Instalação StorCore independente $(date -Is) ==="
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
-apt-get install --no-install-recommends --no-upgrade -y python3 nginx openssl smartmontools lvm2 thin-provisioning-tools targetcli-fb sysstat nvme-cli pciutils lsscsi sg3-utils ethtool ufw curl ca-certificates jq gpg rclone fio
+apt-get install --no-install-recommends --no-upgrade -y python3 nginx openssl smartmontools lvm2 thin-provisioning-tools targetcli-fb sysstat nvme-cli pciutils lsscsi sg3-utils ethtool ufw curl ca-certificates jq gpg rclone fio ipmitool
 
 # Não sobrescrever nem remover configurações do target existentes.
 if systemctl is-active --quiet rtslib-fb-targetctl.service || targetcli ls 2>/dev/null | grep -Eq 'iqn\.[0-9]{4}-[0-9]{2}\.'; then
