@@ -19,6 +19,7 @@ PENDING = STATE / "pending"
 MASTER = ETC / "master-password.json"
 AUDIT = Path("/var/log/r510-storage/operations.jsonl")
 LOCK = STATE / "lock"
+TARGETCLI_HOME = Path("/var/lib/r510-storage/targetcli")
 CONFIRMATIONS = {"vg": "CONFIRMO INICIALIZACAO DO DISCO SELECIONADO", "lun": "CONFIRMO LUN NA REDE ISCSI ISOLADA", "network": "APLICAR REDE", "tuning": "APLICAR TUNING"}
 CURRENT_ACTION = "unknown"
 
@@ -29,9 +30,14 @@ class Refused(Exception):
 
 def command(args, stdin=None, timeout=30):
     tool = Path(str(args[0])).name if args else "unknown"
+    env = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C"}
+    if tool == "targetcli":
+        TARGETCLI_HOME.mkdir(mode=0o700, parents=True, exist_ok=True)
+        os.chmod(TARGETCLI_HOME, 0o700)
+        env["TARGETCLI_HOME"] = str(TARGETCLI_HOME)
     try:
         p = subprocess.run(args, input=stdin, text=True, capture_output=True,
-                           timeout=timeout, check=False, env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C"})
+                           timeout=timeout, check=False, env=env)
     except subprocess.TimeoutExpired:
         try: audit("system_command_failed", action=CURRENT_ACTION, tool=tool, failure="timeout")
         except Exception: pass
