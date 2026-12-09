@@ -45,6 +45,7 @@ fi
 
 python3 -m py_compile payload/web/server.py payload/scripts/storage-ops.py || fail "Python inválido"
 grep -q 'storcore-web.service' payload/install.sh || fail "serviço independente ausente"
+grep -q 'AF_NETLINK' payload/systemd/storcore-web.service || fail "acesso de leitura às interfaces Netlink ausente"
 grep -q 'listen .*:443 ssl' payload/install.sh || fail "HTTPS na 443 ausente"
 grep -q 'disable --now cockpit.socket' payload/install.sh || fail "Cockpit não foi desativado"
 echo "OK: validações estáticas concluídas. Isso não substitui testes de instalação, iSCSI, MPIO ou UNMAP."

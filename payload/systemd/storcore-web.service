@@ -16,7 +16,7 @@ PrivateTmp=true
 ProtectHome=true
 ProtectSystem=full
 ReadWritePaths=/var/lib/storcore-web /var/lib/r510-storage /var/log/r510-storage /etc/r510-storage /etc/netplan /etc/sysctl.d /etc/systemd/system /etc/target /etc/rtslib-fb-target /etc/iscsi
-RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
 
 [Install]
 WantedBy=multi-user.target
