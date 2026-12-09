@@ -1,0 +1,22 @@
+[Unit]
+Description=StorCore Web Management
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+Group=root
+ExecStart=/usr/bin/python3 /usr/share/storcore/web/server.py
+Restart=on-failure
+RestartSec=3
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=full
+ReadWritePaths=/var/lib/storcore-web /var/lib/r510-storage /var/log/r510-storage /etc/r510-storage /etc/netplan /etc/sysctl.d /etc/systemd/system /etc/target /etc/rtslib-fb-target /etc/iscsi
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

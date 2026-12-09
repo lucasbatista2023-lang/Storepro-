@@ -3,6 +3,7 @@
 import fcntl
 import hashlib
 import hmac
+import ipaddress
 import json
 import os
 import re
@@ -18,7 +19,7 @@ PENDING = STATE / "pending"
 MASTER = ETC / "master-password.json"
 AUDIT = Path("/var/log/r510-storage/operations.jsonl")
 LOCK = STATE / "lock"
-CONFIRMATIONS = {"vg": "CONFIRMO INICIALIZACAO DO DISCO SELECIONADO", "lun": "CONFIRMO LUN NA REDE ISCSI ISOLADA"}
+CONFIRMATIONS = {"vg": "CONFIRMO INICIALIZACAO DO DISCO SELECIONADO", "lun": "CONFIRMO LUN NA REDE ISCSI ISOLADA", "network": "APLICAR REDE", "tuning": "APLICAR TUNING"}
 
 
 class Refused(Exception):
@@ -185,6 +186,73 @@ def prepare_lun(req):
                     {"vg": vg, "size_gib": size, "iqn": iqn, "initiator": initiator, "portal": portal, "chap_user": chap_user})
 
 
+def prepare_network(req):
+    interface = str(req.get("interface", "")); mode = str(req.get("mode", ""))
+    if not re.fullmatch(r"[A-Za-z0-9_.-]{1,15}", interface): raise Refused("Interface inválida.")
+    if len(json.loads(command(["ip", "-j", "link", "show", interface]))) != 1: raise Refused("Interface não encontrada.")
+    if mode not in ("dhcp", "static"): raise Refused("Selecione DHCP ou configuração estática.")
+    addresses = req.get("addresses", []); gateway = str(req.get("gateway", "")).strip(); dns = req.get("dns", [])
+    if mode == "static":
+        if not isinstance(addresses, list) or not addresses or len(addresses)>4: raise Refused("Informe de 1 a 4 endereços com prefixo.")
+        try: addresses = [str(ipaddress.ip_interface(x)) for x in addresses]
+        except ValueError: raise Refused("Endereço ou prefixo inválido.")
+    else: addresses = []
+    if gateway:
+        try: gateway = str(ipaddress.ip_address(gateway))
+        except ValueError: raise Refused("Gateway inválido.")
+    if not isinstance(dns, list) or len(dns)>4: raise Refused("Informe até quatro servidores DNS.")
+    try: dns = [str(ipaddress.ip_address(x)) for x in dns if str(x).strip()]
+    except ValueError: raise Refused("Endereço DNS inválido.")
+    routes = json.loads(command(["ip", "-j", "-4", "route", "show", "default"]))
+    default_ifaces = sorted({r.get("dev", "") for r in routes})
+    if interface in default_ifaces:
+        raise Refused("Essa interface mantém a rota de gerenciamento do StorCore. Para evitar perder o acesso HTTPS, altere-a somente pelo console local. O painel aceita configurar as demais interfaces.")
+    detail = {"Ação":"Alterar endereços por Netplan", "Interface":interface, "Modo":"DHCP" if mode=="dhcp" else "Estático",
+              "Endereços":addresses or ["DHCP"], "Gateway":gateway or "Sem alteração da rota padrão", "DNS":dns or "Sem alteração de DNS",
+              "Interfaces com rota padrão atual":default_ifaces,
+              "Impacto":"A alteração pode interromper sessões que usem esta interface, inclusive iSCSI. Rollback automático em 120 segundos; confirme o acesso antes de manter a alteração."}
+    return make_plan("network", detail, {"interface":interface,"mode":mode,"addresses":addresses,"gateway":gateway,"dns":dns})
+
+
+def prepare_tuning(req):
+    allowed = {"vm.swappiness":(0,100),"vm.dirty_ratio":(5,40),"vm.dirty_background_ratio":(1,20),
+               "net.core.rmem_max":(262144,134217728),"net.core.wmem_max":(262144,134217728),
+               "net.ipv4.tcp_rmem":None,"net.ipv4.tcp_wmem":None,"net.ipv4.tcp_congestion_control":None}
+    values=req.get("values",{})
+    if not isinstance(values,dict) or not values or len(values)>8: raise Refused("Informe parâmetros permitidos de tuning.")
+    clean={}
+    for key,value in values.items():
+        if key not in allowed: raise Refused("Parâmetro fora da lista permitida: "+str(key)[:64])
+        if key.endswith(("tcp_rmem","tcp_wmem")):
+            p=str(value).split()
+            if len(p)!=3 or not all(x.isdigit() for x in p): raise Refused("Informe três valores numéricos para "+key)
+            nums=list(map(int,p))
+            if not 0<nums[0]<=nums[1]<=nums[2]<=134217728: raise Refused("Faixa inválida para "+key)
+            clean[key]=" ".join(map(str,nums))
+        elif key=="net.ipv4.tcp_congestion_control":
+            if value not in ("cubic","reno","bbr"): raise Refused("Algoritmo TCP inválido.")
+            clean[key]=value
+        else:
+            try: n=int(value)
+            except Exception: raise Refused("Valor inválido para "+key)
+            if not allowed[key][0]<=n<=allowed[key][1]: raise Refused("Valor fora da faixa para "+key)
+            clean[key]=n
+    return make_plan("tuning", {"Ação":"Aplicar valores permitidos de kernel via sysctl", "Valores":clean,
+                                "Persistência":"/etc/sysctl.d/90-storcore-tuning.conf",
+                                "Impacto":"Configuração persistente com rollback automático em caso de erro."}, {"values":clean})
+
+
+def rollback_network():
+    backup=STATE/"network-backup.json"
+    if not backup.exists(): return {"ok":True,"message":"Sem rollback de rede pendente."}
+    snap=read_json(backup); directory=Path("/etc/netplan")
+    for name in snap.get("files",[]): (directory/name).unlink(missing_ok=True)
+    for name,content in snap.get("content",{}).items(): (directory/name).write_text(content,encoding="utf-8")
+    command(["netplan","generate"],timeout=30); command(["netplan","apply"],timeout=60)
+    backup.unlink(missing_ok=True); audit("network_rollback_complete")
+    return {"ok":True,"message":"Configuração anterior de rede restaurada."}
+
+
 def execute(req):
     token = str(req.get("token", ""))
     if not re.fullmatch(r"[A-Za-z0-9_-]{40,60}", token): raise Refused("Plano inválido ou expirado.")
@@ -259,11 +327,47 @@ def execute(req):
             raise
         audit("operation_verified", action="lun", plan_hash=digest, iqn=data["iqn"], lv=lv)
         return {"ok": True, "message": "Target e LUN criados; portal, ACL e serviço verificados."}
+    if plan["action"] == "tuning":
+        path=Path("/etc/sysctl.d/90-storcore-tuning.conf"); backup=STATE/"tuning-backup.json"
+        atomic_json(backup,{"exists":path.exists(),"content":path.read_text() if path.exists() else ""})
+        path.write_text("# Gerenciado pelo StorCore; alteração autorizada e auditada.\n"+"".join(f"{k} = {v}\n" for k,v in data["values"].items()),encoding="utf-8")
+        try:
+            command(["sysctl","--system"],timeout=60)
+            for key,value in data["values"].items():
+                if command(["sysctl","-n",key]).strip()!=str(value): raise Refused("Valor não aplicado: "+key)
+        except Exception:
+            old=read_json(backup)
+            if old["exists"]: path.write_text(old["content"],encoding="utf-8")
+            else: path.unlink(missing_ok=True)
+            command(["sysctl","--system"],timeout=60); raise
+        backup.unlink(missing_ok=True); audit("operation_verified",action="tuning",plan_hash=digest,keys=sorted(data["values"]))
+        return {"ok":True,"message":"Tuning do kernel aplicado e verificado."}
+    if plan["action"] == "network":
+        directory=Path("/etc/netplan"); directory.mkdir(mode=0o755,parents=True,exist_ok=True)
+        files=sorted(p.name for p in directory.glob("*.yaml") if p.is_file())
+        snap={"files":files,"content":{n:(directory/n).read_text(encoding="utf-8") for n in files}}
+        atomic_json(STATE/"network-backup.json",snap)
+        cfg=["network:","  version: 2","  ethernets:",f"    {data['interface']}:"]
+        cfg += ["      dhcp4: true","      dhcp6: true"] if data["mode"]=="dhcp" else ["      dhcp4: false","      dhcp6: false","      addresses:"]+["        - "+a for a in data["addresses"]]
+        if data["gateway"]: cfg += ["      routes:","        - to: default","          via: "+data["gateway"]]
+        if data["dns"]: cfg += ["      nameservers:","        addresses:"]+["          - "+a for a in data["dns"]]
+        config=directory/("99-storcore-"+data["interface"].replace(":","_")+".yaml")
+        config.write_text("\n".join(cfg)+"\n",encoding="utf-8"); os.chmod(config,0o600)
+        try:
+            command(["systemd-run","--quiet","--unit=storcore-net-rollback","--on-active=120s","/usr/local/sbin/storcore-storage-ops","--rollback-network"],timeout=20)
+            command(["netplan","generate"],timeout=30)
+            command(["netplan","apply"],timeout=60)
+        except Exception:
+            rollback_network(); command(["systemctl","stop","storcore-net-rollback.timer"],timeout=20); raise
+        audit("network_change_applied",plan_hash=digest,interface=data["interface"])
+        return {"ok":True,"message":"Rede aplicada. Rollback automático armado por 120 segundos. Reconecte e confirme para mantê-la.","network_confirmation_required":True}
     raise Refused("Ação não permitida.")
 
 
 def main():
-    if os.geteuid() != 0: raise Refused("Helper exige execução privilegiada do Cockpit.")
+    if os.geteuid() != 0: raise Refused("Helper exige privilégios administrativos do StorCore.")
+    if sys.argv[1:] == ["--rollback-network"]:
+        rollback_network(); return
     STATE.mkdir(mode=0o700, parents=True, exist_ok=True); PENDING.mkdir(mode=0o700, exist_ok=True)
     os.chmod(STATE, 0o700); os.chmod(PENDING, 0o700)
     lock_fd = os.open(LOCK, os.O_RDWR | os.O_CREAT, 0o600)
@@ -273,12 +377,19 @@ def main():
     action = request.get("action")
     if action == "status":
         print(json.dumps({"master_configured": MASTER.exists(), "disks": devices(), "portals": iscsi_portals(),
-                          "vgs": json.loads(command(["vgs", "--reportformat", "json", "--units", "g", "-o", "vg_name,vg_size,vg_free"]))}))
+                          "vgs": json.loads(command(["vgs", "--reportformat", "json", "--units", "g", "-o", "vg_name,vg_size,vg_free"])),
+                          "network_pending": (STATE / "network-backup.json").exists()}))
     elif action == "setup_master":
         result = create_master(str(request.get("password", "")), str(request.get("confirm", "")))
         print(json.dumps(result))
     elif action == "prepare_vg": print(json.dumps(prepare_vg(request)))
     elif action == "prepare_lun": print(json.dumps(prepare_lun(request)))
+    elif action == "prepare_network": print(json.dumps(prepare_network(request)))
+    elif action == "prepare_tuning": print(json.dumps(prepare_tuning(request)))
+    elif action == "confirm_network":
+        if not (STATE/"network-backup.json").exists(): raise Refused("Não há alteração de rede aguardando confirmação.")
+        command(["systemctl","stop","storcore-net-rollback.timer"],timeout=20); (STATE/"network-backup.json").unlink(missing_ok=True)
+        audit("network_change_confirmed"); print(json.dumps({"ok":True,"message":"Rede confirmada; rollback cancelado."}))
     elif action == "execute": print(json.dumps(execute(request)))
     else: raise Refused("Ação não reconhecida.")
 

@@ -6,12 +6,12 @@ Primeira plataforma de referência: **Dell PowerEdge R510 com PERC H700**.
 
 > Estado: desenvolvimento inicial / laboratório. Não usar em produção nem conectar discos com dados até concluir os testes de hardware, RAID, iSCSI, MPIO, UNMAP, backup e recuperação.
 
-O StorCore é um projeto de appliance de armazenamento centralizado, gerenciado por uma interface web baseada em Cockpit. A primeira plataforma de referência e validação é o Dell PowerEdge R510. O foco atual é exclusivamente **iSCSI para VMware**. NFS está fora do escopo.
+O StorCore é um projeto de appliance de armazenamento centralizado, gerenciado por uma aplicação web independente na porta HTTPS 443. A interface usa uma navegação escura própria, inspirada em appliances de storage. O Cockpit não é necessário. A primeira plataforma de referência e validação é o Dell PowerEdge R510. O foco atual é exclusivamente **iSCSI para VMware**. NFS está fora do escopo.
 
 ## Objetivos
 
 - Instalação enxuta baseada na origem oficial `ubuntu-server-minimal` do Ubuntu Server 24.04 LTS.
-- Gerenciamento web com Cockpit.
+- Gerenciamento web próprio, com conta StorCore independente do Ubuntu.
 - Inventário de hardware, discos, controladora, rede e volumes.
 - PERC H700 para RAID de hardware dos discos SAS.
 - LVM e LVM Thin para provisionamento de LUNs, após validação.
@@ -123,7 +123,7 @@ O repositório contém o construtor e os arquivos de configuração. A ISO final
 |---|---|
 | Builder de ISO | Protótipo; precisa de teste com ISO oficial 24.04 atual |
 | Ubuntu Server Minimal | Configurado no Autoinstall |
-| Cockpit | Inventário e fluxo protegido para VG em disco vazio e LUN iSCSI novo |
+| Painel StorCore | Conta local própria, inventário, rede e status de serviços; plano com confirmação para volume/LUN, endereços e tuning permitido |
 | Inventário read-only | Parcial |
 | Backup de configuração | Scripts existentes; validar em instalação limpa |
 | Backup diário / 10 dias | Timer e script presentes; configuração de senha/Drive é manual |
@@ -183,7 +183,7 @@ Consulte [`docs/BACKUP-RESTORE.md`](docs/BACKUP-RESTORE.md).
 
 ## Atualizar a aplicação sem reinstalar
 
-O Ubuntu instalado permanece no lugar. O comando `storcore-update` (com alias legado `r510-update`) consulta GitHub Releases, valida assinatura GPG e SHA256, cria backup dos arquivos da aplicação e atualiza somente o módulo Cockpit, scripts, perfil e unidades systemd do projeto. Não executa o instalador inicial e não altera RAID, LVM, LUNs, rede ou serviços iSCSI.
+O Ubuntu instalado permanece no lugar. O comando `storcore-update` (com alias legado `r510-update`) consulta GitHub Releases, valida assinatura GPG e SHA256, cria backup dos arquivos da aplicação e atualiza o painel web independente, helper, scripts, perfil e unidades systemd do projeto. Não executa o instalador inicial nem realiza alterações de storage, rede ou kernel durante a atualização.
 
 Consulte [`docs/UPDATE.md`](docs/UPDATE.md) para configurar o repositório, distribuir a chave pública e publicar releases. A atualização exige confirmação explícita e oferece rollback dos arquivos da aplicação. O fluxo ainda está em desenvolvimento e precisa de testes em VM antes de produção.
 
@@ -215,7 +215,7 @@ O artefato `storcore-install-ubuntu-24.04.sh` também é publicado no GitHub Act
 ├── docs/                    # arquitetura, segurança, UNMAP e testes
 ├── nocloud/                 # Autoinstall Ubuntu 24.04 Minimal
 ├── payload/
-│   ├── cockpit/             # módulo Cockpit
+│   ├── web/                 # interface independente e API local StorCore
 │   ├── scripts/             # backup e staging
 │   ├── systemd/             # timer/serviço de backup
 │   └── install.sh           # bootstrap no sistema instalado

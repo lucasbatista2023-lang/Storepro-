@@ -27,6 +27,7 @@
 - Adicionado mecanismo inicial de atualização da aplicação via GitHub Releases.
 - Atualizações verificam assinatura GPG e SHA256 antes da aplicação.
 - Criado snapshot dos arquivos da aplicação e comando de rollback.
-- Atualização limitada aos arquivos do Cockpit, scripts, perfil e unidades systemd do projeto; não reinicia serviços iSCSI nem altera volumes.
+- Interface migrada para aplicação web StorCore independente, com conta própria e HTTPS/443; Cockpit removido da instalação ISO.
+- Painel passa a incluir inventário read-only, configuração IP com rollback temporizado e tuning de kernel em allowlist.
 - Adicionado workflow remoto para construir a ISO em GitHub Actions.
 - Adicionado workflow para publicar releases assinadas (requer secrets GPG).

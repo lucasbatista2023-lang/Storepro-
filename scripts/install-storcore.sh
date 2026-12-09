@@ -32,7 +32,7 @@ WORK="$(mktemp -d /var/tmp/storcore-installer.XXXXXX)"
 mkdir "$WORK/source" "$WORK/payload"
 curl --fail --silent --show-error --location --retry 3 "$URL" -o "$WORK/source.tar.gz"
 tar -xzf "$WORK/source.tar.gz" --no-same-owner --no-same-permissions --strip-components=1 -C "$WORK/source"
-[[ -s "$WORK/source/payload/install.sh" && -s "$WORK/source/payload/profile.json" ]] || {
+[[ -s "$WORK/source/payload/install.sh" && -s "$WORK/source/payload/profile.json" && -s "$WORK/source/payload/web/server.py" ]] || {
   echo 'O pacote baixado não contém o bootstrap StorCore esperado.' >&2
   exit 1
 }
@@ -42,4 +42,4 @@ chmod 0750 "$WORK/payload/scripts/"*.sh
 export STORCORE_PAYLOAD_ROOT="$WORK/payload"
 echo 'Instalando StorCore no Ubuntu existente. Nenhuma partição ou disco será configurado por este instalador.'
 bash "$WORK/payload/install.sh"
-echo 'StorCore instalado. Configure primeiro a senha mestre na interface Cockpit; não há configuração automática de discos.'
+echo 'StorCore instalado. Acesse a interface independente HTTPS, crie sua conta StorCore e configure a senha mestre. Discos não foram alterados.'

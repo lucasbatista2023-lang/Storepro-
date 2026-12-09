@@ -11,7 +11,7 @@ done < <(find . -type f -name '*.sh' -not -path './.git/*' -print0)
 
 python3 -m json.tool payload/profile.json >/dev/null || fail "profile.json inválido"
 if command -v node >/dev/null 2>&1; then
-  node --check payload/cockpit/r510-storage/r510.js || fail "JavaScript Cockpit inválido"
+  node --check payload/web/app.js || fail "JavaScript do painel inválido"
 fi
 if python3 -c 'import yaml' >/dev/null 2>&1; then
   python3 -c 'import yaml; yaml.safe_load(open("nocloud/user-data", encoding="utf-8"))' || fail "Autoinstall YAML inválido"
@@ -43,4 +43,8 @@ if grep -Eq 'systemctl enable --now iscsid' payload/install.sh; then
   fail "open-iscsi initiator não deve ser habilitado no target"
 fi
 
+python3 -m py_compile payload/web/server.py payload/scripts/storage-ops.py || fail "Python inválido"
+grep -q 'storcore-web.service' payload/install.sh || fail "serviço independente ausente"
+grep -q 'listen .*:443 ssl' payload/install.sh || fail "HTTPS na 443 ausente"
+grep -q 'disable --now cockpit.socket' payload/install.sh || fail "Cockpit não foi desativado"
 echo "OK: validações estáticas concluídas. Isso não substitui testes de instalação, iSCSI, MPIO ou UNMAP."

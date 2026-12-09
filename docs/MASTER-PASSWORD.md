@@ -36,7 +36,7 @@ Toda ação que possa causar perda de dados, indisponibilidade do storage ou fal
 
 ## Implementação nesta versão
 
-A UI Cockpit chama somente `/usr/local/sbin/storcore-storage-ops`, helper root-owned com protocolo JSON por stdin e lista fechada de ações. O helper não executa shell arbitrário. A senha mestre usa scrypt com salt individual em arquivo root-only, exige 14 caracteres na configuração, aplica atraso progressivo após erro e é solicitada em cada execução. A autorização é vinculada ao hash do plano, expira em cinco minutos e é consumida antes de qualquer escrita. A auditoria registra ação/hash/resultado, nunca senhas.
+O painel próprio chama somente `/usr/local/sbin/storcore-storage-ops`, helper root-owned com protocolo JSON por stdin e lista fechada de ações. O helper não executa shell arbitrário. A senha mestre usa scrypt com salt individual em arquivo root-only, exige 14 caracteres na configuração, aplica atraso progressivo após erro e é solicitada em cada execução. A autorização é vinculada ao hash do plano, expira em cinco minutos e é consumida antes de qualquer escrita. A auditoria registra ação/hash/resultado, nunca senhas.
 
 Operações disponíveis:
 

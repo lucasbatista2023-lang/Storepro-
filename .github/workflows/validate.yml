@@ -17,8 +17,10 @@ jobs:
         run: find . -type f -name '*.sh' -not -path './.git/*' -print0 | xargs -0 -r shellcheck -S error
       - name: Validate Autoinstall YAML
         run: python3 -c 'import yaml; yaml.safe_load(open("nocloud/user-data", encoding="utf-8"))'
-      - name: Validate Cockpit JavaScript syntax
-        run: node --check payload/cockpit/r510-storage/r510.js
+      - name: Validate StorCore web app syntax
+        run: |
+          node --check payload/web/app.js
+          python3 -m py_compile payload/web/server.py payload/scripts/storage-ops.py
       - name: Validate guarded storage helper and existing-Ubuntu installer
         run: |
           python3 -m py_compile payload/scripts/storage-ops.py

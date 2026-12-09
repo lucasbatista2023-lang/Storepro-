@@ -8,7 +8,7 @@ Appliance dedicado a iSCSI para VMware. NFS não faz parte do escopo atual.
 
 1. Hardware: Dell R510, PERC H700, discos SAS e SSDs SATA onboard.
 2. Sistema: Ubuntu Server 24.04 LTS Minimal.
-3. Administração: Cockpit restrito à rede de gerenciamento.
+3. Administração: aplicação StorCore independente em HTTPS/443, conta própria e backend local na interface de loopback.
 4. RAID: Virtual Disks apresentados pela PERC H700.
 5. Volumes: LVM; LVM Thin somente após validar discard, metadados, monitoramento e comportamento de falta de espaço.
 6. Target: Linux LIO (`targetcli-fb`).

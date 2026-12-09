@@ -13,7 +13,8 @@
 - [ ] Inventário confiável PERC H700 / discos / baias / serial / WWN.
 - [ ] Inventário de rede e identificação dos quatro caminhos iSCSI.
 - [ ] Estado de LVM, targetcli, sessões e multipath.
-- [ ] Cockpit com status, alertas e logs.
+- [x] Painel web independente com status, rede, discos e serviços.
+- [x] Fluxos protegidos para endereços de interface e allowlist inicial de tuning de kernel.
 
 ## Fase 2 — Base iSCSI
 

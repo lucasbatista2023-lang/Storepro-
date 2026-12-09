@@ -95,11 +95,12 @@ make_backup() {
   dest="$BACKUPS/$stamp-$(current_version)"
   install -d -m 0700 "$dest"
   local paths=()
-  [[ ! -d /usr/share/cockpit/r510-storage ]] || paths+=(usr/share/cockpit/r510-storage)
+  [[ ! -d /usr/share/storcore/web ]] || paths+=(usr/share/storcore/web)
+  [[ ! -f /usr/local/sbin/storcore-storage-ops ]] || paths+=(usr/local/sbin/storcore-storage-ops)
   [[ ! -f /etc/r510-storage/profile.json ]] || paths+=(etc/r510-storage/profile.json)
   [[ ! -f /etc/r510-storage/version ]] || paths+=(etc/r510-storage/version)
   local f
-  for f in r510-export-config r510-stage-restore r510-upload-gdrive r510-daily-backup storcore-update r510-update storcore-storage-ops; do
+  for f in r510-export-config r510-stage-restore r510-upload-gdrive r510-daily-backup storcore-update r510-update; do
     [[ ! -e "/usr/local/sbin/$f" ]] || paths+=("usr/local/sbin/$f")
   done
   for f in r510-daily-backup.service r510-daily-backup.timer; do
@@ -120,24 +121,25 @@ restore_snapshot() {
 }
 
 install_release() {
-  local root="$1" version="$2" cockpit_src="$1/payload/cockpit/r510-storage"
-  [[ -d "$cockpit_src" ]] || die 'Módulo Cockpit ausente no pacote.'
+  local root="$1" version="$2" web_src="$1/payload/web"
+  [[ -d "$web_src" && -s "$web_src/server.py" ]] || die 'Aplicação web StorCore ausente no pacote.'
   [[ -s "$root/payload/profile.json" ]] || die 'profile.json ausente no pacote.'
   local f
   for f in "$root"/payload/scripts/*.sh; do [[ -e "$f" ]] && bash -n "$f"; done
-  python3 -m py_compile "$root/payload/scripts/storage-ops.py"
-  if command -v node >/dev/null 2>&1; then node --check "$cockpit_src/r510.js" >/dev/null; fi
+  python3 -m py_compile "$web_src/server.py" "$root/payload/scripts/storage-ops.py"
+  if command -v node >/dev/null 2>&1; then node --check "$web_src/app.js" >/dev/null; fi
 
-  local stage='/usr/share/cockpit/.r510-storage.new'
+  local stage='/usr/share/storcore/.web.new'
+  install -d -m 0755 /usr/share/storcore
   rm -rf -- "$stage"
   install -d -m 0755 "$stage"
-  cp -a "$cockpit_src"/. "$stage"/
-  rm -rf -- /usr/share/cockpit/r510-storage.old
-  if [[ -d /usr/share/cockpit/r510-storage ]]; then
-    mv /usr/share/cockpit/r510-storage /usr/share/cockpit/r510-storage.old
+  cp -a "$web_src"/. "$stage"/
+  rm -rf -- /usr/share/storcore/web.old
+  if [[ -d /usr/share/storcore/web ]]; then
+    mv /usr/share/storcore/web /usr/share/storcore/web.old
   fi
-  mv "$stage" /usr/share/cockpit/r510-storage
-  rm -rf -- /usr/share/cockpit/r510-storage.old
+  mv "$stage" /usr/share/storcore/web
+  rm -rf -- /usr/share/storcore/web.old
 
   install -d -m 0750 /usr/local/sbin /etc/r510-storage /etc/systemd/system
   local source target
@@ -154,8 +156,7 @@ install_release() {
     install -m 0750 "$source" "/usr/local/sbin/.${target}.new"
     mv -f "/usr/local/sbin/.${target}.new" "/usr/local/sbin/$target"
   done
-  install -m 0750 "$root/payload/scripts/storage-ops.py" /usr/local/sbin/.storcore-storage-ops.new
-  mv -f /usr/local/sbin/.storcore-storage-ops.new /usr/local/sbin/storcore-storage-ops
+  install -m 0750 "$root/payload/scripts/storage-ops.py" /usr/local/sbin/storcore-storage-ops
   # Preserve existing config/secrets: only update the non-secret profile and version.
   install -m 0640 "$root/payload/profile.json" /etc/r510-storage/profile.json
   if [[ -d "$root/payload/systemd" ]]; then
@@ -164,11 +165,13 @@ install_release() {
       install -m 0644 "$f" "/etc/systemd/system/$(basename "$f")"
     done
   fi
+  install -m 0644 "$root/payload/systemd/storcore-web.service" /etc/systemd/system/storcore-web.service
   ln -sfn storcore-update /usr/local/sbin/r510-update
   printf '%s\n' "$version" > /etc/r510-storage/version
   chmod 0644 /etc/r510-storage/version
   systemctl daemon-reload
-  log "Aplicação atualizada para $version. Configurações e serviços iSCSI foram preservados."
+  systemctl restart storcore-web.service
+  log "Aplicação atualizada para $version. Conta local, configuração de rede e serviços de storage foram preservados."
 }
 
 apply_update() {
@@ -201,7 +204,7 @@ apply_update() {
   [[ "$(tr -d '\r\n' < "$TMP/unpack/VERSION")" == "$version" ]] || die 'Versão interna não corresponde à release.'
 
   printf 'Atualizar Storage Manager %s -> %s?\n' "$(current_version)" "$version"
-  printf 'Esta atualização altera somente arquivos da aplicação; não altera RAID, LVM, LUNs, rede ou serviços iSCSI.\n'
+  printf 'Esta atualização troca o painel e helper do StorCore; não executa alterações em RAID, LVM, LUNs, rede ou parâmetros de kernel.\n'
   read -r -p 'Digite ATUALIZAR para confirmar: ' answer
   [[ "$answer" == 'ATUALIZAR' ]] || die 'Atualização cancelada.'
   make_backup
@@ -212,7 +215,7 @@ apply_update() {
     restore_snapshot "$snapshot"
     die 'Atualização revertida.'
   fi
-  log 'Atualização concluída. Verifique a interface Cockpit em uma nova sessão do navegador.'
+  log 'Atualização concluída. Verifique o painel StorCore em uma nova sessão do navegador.'
 }
 
 rollback_update() {

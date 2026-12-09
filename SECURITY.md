@@ -6,7 +6,7 @@ Não publique detalhes exploráveis de uma vulnerabilidade antes de coordenar um
 
 ## Princípios
 
-- Cockpit e SSH somente na rede de gerenciamento; nunca expor a porta 9090 diretamente à Internet.
+- Painel StorCore HTTPS/443 e SSH somente na rede de gerenciamento; nunca expor serviços administrativos diretamente à Internet.
 - iSCSI isolado em redes/VLANs próprias.
 - Sem credenciais padrão.
 - Segredos fora do Git e com permissões mínimas.

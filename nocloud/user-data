@@ -25,7 +25,6 @@ autoinstall:
     allow-pw: true
 
   packages:
-    - cockpit
     - smartmontools
     - lvm2
     - thin-provisioning-tools

@@ -1,6 +1,6 @@
 # StorCore — atualização da aplicação sem reinstalar o Ubuntu
 
-O mecanismo `storcore-update` (alias legado: `r510-update`) atualiza somente os arquivos da aplicação. Ele não executa `install.sh`, não instala pacotes do sistema e não modifica RAID, discos, LVM, LUNs, IQN, ACLs, rede, multipath ou dados das VMs. Também não reinicia o target iSCSI nem o servidor. Após atualizar os arquivos Cockpit, abra uma nova sessão ou recarregue a página.
+O mecanismo `storcore-update` (alias legado: `r510-update`) atualiza somente os arquivos da aplicação. Ele não executa `install.sh`, não instala pacotes do sistema e não realiza alterações em RAID, discos, LVM, LUNs, IQN, ACLs, rede, multipath, kernel ou dados das VMs. O serviço web reinicia para carregar a versão nova; sessões abertas serão encerradas. Conta StorCore, certificados, Netplan, tuning e serviços iSCSI são preservados.
 
 ## Modelo de publicação
 
