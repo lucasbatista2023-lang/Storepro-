@@ -1,8 +1,9 @@
 {
   "version": 1,
-  "tools": {
+  "menu": {
     "index": {
       "label": "StorCore",
+      "path": "index.html",
       "order": 1,
       "keywords": [
         "storage",
