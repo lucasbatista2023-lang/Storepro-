@@ -95,13 +95,48 @@ def check_empty_disk(serial):
     if len(matches) != 1:
         raise Refused("Disco não identificado de forma única por serial; operação bloqueada.")
     d = matches[0]
-    if d["read_only"] or d["mounted"] or d["has_children"] or not d["size_bytes"]:
-        raise Refused("O disco não está vazio e livre de uso conforme inventário; operação bloqueada.")
+    if d["has_children"]:
+        raise Refused("O disco contém partições ou volumes filhos; foi preservado e não pode virar grupo StorCore.")
+    if d["mounted"]:
+        raise Refused("O disco está montado; operação bloqueada para preservar os dados.")
+    if d["read_only"] or not d["size_bytes"]:
+        raise Refused("O disco está somente leitura ou tem tamanho inválido; operação bloqueada.")
     if not re.fullmatch(r"/dev/[A-Za-z0-9._/-]+", d["path"] or "") or "/../" in d["path"]:
         raise Refused("Caminho de dispositivo inválido.")
     if command(["wipefs", "--noheadings", "--output", "TYPE", d["path"]]).strip():
         raise Refused("Foram detectadas assinaturas no disco; operação bloqueada.")
     return d
+
+
+def vg_disk_inventory():
+    result = []
+    for disk in devices():
+        item = {**disk, "vg_eligible": False, "vg_reason": "Serial indisponível; não é possível identificar o disco com segurança."}
+        if disk["serial"]:
+            try:
+                check_empty_disk(disk["serial"])
+                item["vg_eligible"] = True
+                item["vg_reason"] = "Disco sem partições, montagem ou assinaturas detectadas."
+            except Refused as exc:
+                item["vg_reason"] = str(exc)
+        result.append(item)
+    return result
+
+
+def rescan_megaraid_bus():
+    hosts = sorted(Path("/sys/class/scsi_host").glob("host*"))
+    matched = []
+    for host in hosts:
+        try:
+            if (host / "proc_name").read_text(encoding="utf-8").strip() == "megaraid_sas":
+                matched.append(host)
+        except OSError:
+            continue
+    if not matched:
+        raise Refused("RAID criado, mas nenhum barramento megaraid_sas foi encontrado para nova detecção do Linux.")
+    for host in matched:
+        (host / "scan").write_text("- - -\n", encoding="ascii")
+    command(["udevadm", "settle", "--timeout=30"], timeout=40)
 
 
 def master_verify(password):
@@ -320,7 +355,24 @@ def prepare_raid_create(req):
 
 
 def prepare_vg(req):
-    raise Refused("A criação de PV/VG grava no disco e permanece bloqueada neste painel para proteger os dados. Nenhuma alteração foi feita.")
+    serial = str(req.get("serial", ""))
+    disk = check_empty_disk(serial)
+    existing = json.loads(command(["vgs", "--reportformat", "json", "-o", "vg_name"]))
+    names = {row["vg_name"].strip() for report in existing.get("report", []) for row in report.get("vg", [])}
+    name = ""
+    for _ in range(32):
+        candidate = "storcore_" + secrets.token_hex(4)
+        if candidate not in names:
+            name = candidate
+            break
+    if not name:
+        raise Refused("Não foi possível reservar um nome único para o grupo; tente novamente.")
+    details = {"Ação": "Inicializar disco vazio e criar grupo LVM", "Dispositivo": disk["path"],
+        "Modelo": disk["model"] or "Desconhecido", "Serial": disk["serial"], "Capacidade": disk["size_bytes"],
+        "Nome do grupo": name,
+        "Impacto": "Será gravada metadata LVM no disco selecionado. A operação só é liberada se não houver partições, montagem, assinatura ou uso detectável.",
+        "Proteção": "O disco será revalidado por serial e assinaturas imediatamente antes da gravação. Nenhuma formatação de filesystem ou montagem automática será feita."}
+    return make_plan("vg", details, {"serial": serial, "name": name})
 
 
 def prepare_lun(req):
@@ -443,7 +495,6 @@ def execute(req):
     if not path.exists(): raise Refused("Plano já usado, inválido ou expirado.")
     saved = read_json(path)
     plan = saved["plan"]
-    if plan.get("action") == "vg": raise Refused("Criação de PV/VG está bloqueada neste painel. Nenhuma alteração foi feita.")
     if int(time.time()) > plan["expires"]: path.unlink(missing_ok=True); raise Refused("Plano expirado; gere novo plano.")
     digest = hashlib.sha256(json.dumps(plan, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     if not hmac.compare_digest(digest, saved["hash"]) or req.get("plan_hash") != digest: raise Refused("Plano alterado; gere novamente.")
@@ -479,13 +530,14 @@ def execute(req):
             verified = raid_status()
             if not verified.get("available") or len(verified["virtual_drives"]) != data["virtual_drive_count"] + 1:
                 raise Refused("A PERC aceitou o comando, mas a verificação do novo disco virtual falhou. Verifique a tela da PERC antes de repetir.")
+            rescan_megaraid_bus()
         except Exception:
             audit("operation_partial", action="raid_create", plan_hash=digest,
                   raid_level=data["raid_level"], disks=[(d["enclosure"], d["slot"]) for d in data["drives"]])
             raise
         audit("operation_verified", action="raid_create", plan_hash=digest,
               raid_level=data["raid_level"], disks=[(d["enclosure"], d["slot"]) for d in data["drives"]])
-        return {"ok": True, "message": "Novo disco virtual RAID criado e verificado. O Linux pode exigir uma nova leitura do barramento; o StorCore não inicializou nem montou o volume."}
+        return {"ok": True, "message": "Novo disco virtual RAID criado e verificado. O barramento PERC megaraid_sas foi reexaminado e o udev aguardou a detecção do Linux. O StorCore não criou filesystem/PV/VG nem montou o volume; atualize o inventário de discos para conferir o dispositivo."}
     if plan["action"] == "raid_action":
         action = data["raid_action"]
         if action in {"locate_start", "locate_stop"}:
@@ -646,7 +698,7 @@ def main():
     action = request.get("action")
     CURRENT_ACTION = action if isinstance(action, str) and action in {"status", "setup_master", "prepare_vg", "prepare_lun", "prepare_portal", "prepare_network", "prepare_tuning", "prepare_raid_action", "prepare_raid_create", "confirm_network", "execute"} else "unknown"
     if action == "status":
-        print(json.dumps({"master_configured": MASTER.exists(), "disks": devices(), "portals": iscsi_portals(),
+        print(json.dumps({"master_configured": MASTER.exists(), "disks": devices(), "vg_disks": vg_disk_inventory(), "portals": iscsi_portals(),
                           "vgs": json.loads(command(["vgs", "--reportformat", "json", "--units", "g", "-o", "vg_name,vg_size,vg_free"])), "targets": iscsi_targets(),
                            "network_pending": (STATE / "network-backup.json").exists(), "raid": raid_status()}))
     elif action == "setup_master":
