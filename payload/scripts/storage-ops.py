@@ -20,6 +20,7 @@ MASTER = ETC / "master-password.json"
 AUDIT = Path("/var/log/r510-storage/operations.jsonl")
 LOCK = STATE / "lock"
 CONFIRMATIONS = {"vg": "CONFIRMO INICIALIZACAO DO DISCO SELECIONADO", "lun": "CONFIRMO LUN NA REDE ISCSI ISOLADA", "network": "APLICAR REDE", "tuning": "APLICAR TUNING"}
+CURRENT_ACTION = "unknown"
 
 
 class Refused(Exception):
@@ -27,12 +28,21 @@ class Refused(Exception):
 
 
 def command(args, stdin=None, timeout=30):
+    tool = Path(str(args[0])).name if args else "unknown"
     try:
         p = subprocess.run(args, input=stdin, text=True, capture_output=True,
                            timeout=timeout, check=False, env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C"})
-    except Exception:
+    except subprocess.TimeoutExpired:
+        try: audit("system_command_failed", action=CURRENT_ACTION, tool=tool, failure="timeout")
+        except Exception: pass
+        raise Refused("Uma validação do sistema excedeu o tempo limite. Consulte o log administrativo, sem segredos.")
+    except Exception as exc:
+        try: audit("system_command_failed", action=CURRENT_ACTION, tool=tool, failure=type(exc).__name__)
+        except Exception: pass
         raise Refused("Falha ao executar uma ferramenta do sistema; nenhuma saída foi confiável.")
     if p.returncode:
+        try: audit("system_command_failed", action=CURRENT_ACTION, tool=tool, returncode=p.returncode)
+        except Exception: pass
         raise Refused("Operação recusada por uma validação do sistema. Consulte o log administrativo, sem segredos.")
     return p.stdout
 
@@ -378,8 +388,10 @@ def execute(req):
 
 
 def main():
+    global CURRENT_ACTION
     if os.geteuid() != 0: raise Refused("Helper exige privilégios administrativos do StorCore.")
     if sys.argv[1:] == ["--rollback-network"]:
+        CURRENT_ACTION = "rollback_network"
         rollback_network(); return
     STATE.mkdir(mode=0o700, parents=True, exist_ok=True); PENDING.mkdir(mode=0o700, exist_ok=True)
     os.chmod(STATE, 0o700); os.chmod(PENDING, 0o700)
@@ -388,6 +400,7 @@ def main():
     try: request = json.load(sys.stdin)
     except Exception: raise Refused("Pedido JSON inválido.")
     action = request.get("action")
+    CURRENT_ACTION = action if isinstance(action, str) and action in {"status", "setup_master", "prepare_vg", "prepare_lun", "prepare_network", "prepare_tuning", "confirm_network", "execute"} else "unknown"
     if action == "status":
         print(json.dumps({"master_configured": MASTER.exists(), "disks": devices(), "portals": iscsi_portals(),
                           "vgs": json.loads(command(["vgs", "--reportformat", "json", "--units", "g", "-o", "vg_name,vg_size,vg_free"])),
@@ -412,7 +425,7 @@ if __name__ == "__main__":
         main()
     except Refused as e:
         try:
-            audit("operation_refused", reason=str(e)[:180])
+            audit("operation_refused", action=CURRENT_ACTION, reason=str(e)[:180])
         except Exception:
             pass
         print(json.dumps({"error": str(e)}))
