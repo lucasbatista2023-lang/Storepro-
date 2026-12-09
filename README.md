@@ -131,7 +131,7 @@ O repositório contém o construtor e os arquivos de configuração. A ISO final
 | PERC H700 | Inventário somente se ferramenta compatível estiver instalada; integração completa pendente |
 | RAID write / OCE | Não implementado |
 | LVM Thin | Pacotes preparados; criação/gestão de pools não implementada |
-| iSCSI target | Criação protegida com ACL de IQN exato e portal em interface sem rota default; CHAP opcional com confirmação explícita. Requer validação operacional antes de produção |
+| iSCSI target | Criação protegida com IQN de iniciador opcional, portal em interface sem rota default e CHAP opcional. Sem IQN, qualquer iniciador na VLAN isolada pode conectar; a confirmação diferencia esse modo e o caso sem CHAP |
 | MPIO VMware | Planejado; requer configuração e teste com ESXi e switches |
 | UNMAP / VAAI Delete | Não habilitado; requer validação ponta a ponta |
 | Tuning de kernel | Planejado |

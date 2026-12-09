@@ -41,7 +41,7 @@ O painel próprio chama somente `/usr/local/sbin/storcore-storage-ops`, helper r
 Operações disponíveis:
 
 - Criar PV/VG em disco está bloqueado no painel, pois `pvcreate` grava assinaturas no dispositivo.
-- Criar um LV e um target iSCSI novo em VG StorCore, ACL para um IQN exato e portal IPv4 ligado somente a interface ativa sem rota default. CHAP é opcional; ao desativá-lo, exige a confirmação textual específica `CRIAR LUN ISCSI SEM CHAP`, e o administrador deve confirmar que a interface pertence a uma VLAN/rede iSCSI isolada.
+- Criar um LV e um target iSCSI novo em VG StorCore, com portal IPv4 ligado somente a interface ativa sem rota default. O IQN do iniciador e CHAP são opcionais. Sem IQN, o target permite qualquer iniciador na VLAN isolada; sem IQN e sem CHAP, exige `CRIAR LUN ABERTO SEM CHAP`. Esse modo permite qualquer host nessa rede ler e gravar no LUN. A confirmação exige que a interface pertença a uma VLAN iSCSI isolada.
 
 Senha mestre deve ser definida uma única vez na UI; não existe recuperação/reset web. Para recuperar acesso, um administrador no console deve seguir procedimento operacional revisado, sem apagar discos nem remover o hash silenciosamente.
 

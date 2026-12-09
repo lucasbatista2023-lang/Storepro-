@@ -135,7 +135,10 @@ def make_plan(action, details, data):
     atomic_json(PENDING / (token + ".json"), {"plan": plan, "hash": digest, "data": data}, 0o600)
     audit("plan_created", action=action, plan_hash=digest)
     confirmation = CONFIRMATIONS[action]
-    if action == "lun" and not data.get("chap_enabled", True): confirmation = "CRIAR LUN ISCSI SEM CHAP"
+    if action == "lun":
+        if not data.get("initiator") and not data.get("chap_enabled", True): confirmation = "CRIAR LUN ABERTO SEM CHAP"
+        elif not data.get("initiator"): confirmation = "CRIAR LUN SEM ACL IQN"
+        elif not data.get("chap_enabled", True): confirmation = "CRIAR LUN ISCSI SEM CHAP"
     return {"token": token, "plan_hash": digest, "expires_in_seconds": 300, "confirmation": confirmation, "details": details}
 
 
@@ -168,17 +171,17 @@ def prepare_lun(req):
     free = int(float(found[0]["vg_free"].strip()))
     if size * 1024**3 > free - 1024**3: raise Refused("Tamanho excede espaço livre, preservando reserva mínima de 1 GiB.")
     if not re.fullmatch(r"iqn\.[0-9]{4}-[0-9]{2}\.[A-Za-z0-9.-]+:[A-Za-z0-9._:-]+", iqn): raise Refused("IQN do target inválido.")
-    if not re.fullmatch(r"iqn\.[0-9]{4}-[0-9]{2}\.[A-Za-z0-9.-]+:[A-Za-z0-9._:-]+", initiator): raise Refused("IQN do iniciador inválido.")
+    if initiator and not re.fullmatch(r"iqn\.[0-9]{4}-[0-9]{2}\.[A-Za-z0-9.-]+:[A-Za-z0-9._:-]+", initiator): raise Refused("IQN do iniciador inválido.")
     if chap_enabled and not re.fullmatch(r"[A-Za-z0-9_.-]{1,32}", chap_user): raise Refused("Usuário CHAP inválido.")
     existing = command(["targetcli", "ls"])
     if iqn in existing: raise Refused("IQN já existe. Alterações de targets existentes estão bloqueadas.")
     portals = iscsi_portals()
     if portal not in [p["address"] for p in portals]: raise Refused("Portal deve usar endereço IPv4 ativo em interface sem rota default (rede iSCSI dedicada).")
-    return make_plan("lun", {"Ação": "Criar volume lógico, target iSCSI e ACL restrita", "VG": vg,
-                    "Tamanho (GiB)": size, "IQN target": iqn, "IQN iniciador autorizado": initiator,
+    return make_plan("lun", {"Ação": "Criar volume lógico e target iSCSI", "VG": vg,
+                    "Tamanho (GiB)": size, "IQN target": iqn, "IQN iniciador autorizado": initiator or "Não informado; iniciadores da rede iSCSI poderão conectar",
                     "Portal dedicado:3260": portal, "Autenticação CHAP": "ativada" if chap_enabled else "desativada",
                     "Interrupção": "Nenhum target existente será alterado; o serviço iSCSI será habilitado após a configuração.",
-                    "Impacto": "O novo LUN ficará disponível pela interface iSCSI selecionada; confirme VLAN/rede isolada." if chap_enabled else "Sem CHAP, o tráfego não terá credenciais. O acesso continua restrito ao IQN exato informado; use somente VLAN iSCSI isolada."},
+                    "Impacto": ("Sem IQN, o target aceita qualquer iniciador alcançável pela interface/VLAN iSCSI. CHAP será a única autenticação." if chap_enabled else "Sem IQN e sem CHAP, qualquer host na rede/VLAN iSCSI isolada poderá acessar e gravar no LUN; não conecte essa rede a redes de usuários." ) if not initiator else ("O target ficará disponível pela interface iSCSI selecionada; confirme que pertence a uma VLAN/rede dedicada." if chap_enabled else "Sem CHAP, o tráfego não terá credenciais. O acesso exige correspondência com o IQN configurado; use somente VLAN iSCSI isolada.")},
                     {"vg": vg, "size_gib": size, "iqn": iqn, "initiator": initiator, "portal": portal, "chap_user": chap_user, "chap_enabled": chap_enabled})
 
 
@@ -260,7 +263,11 @@ def execute(req):
     if int(time.time()) > plan["expires"]: path.unlink(missing_ok=True); raise Refused("Plano expirado; gere novo plano.")
     digest = hashlib.sha256(json.dumps(plan, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     if not hmac.compare_digest(digest, saved["hash"]) or req.get("plan_hash") != digest: raise Refused("Plano alterado; gere novamente.")
-    confirmation = "CRIAR LUN ISCSI SEM CHAP" if plan["action"] == "lun" and not saved["data"].get("chap_enabled", True) else CONFIRMATIONS[plan["action"]]
+    confirmation = CONFIRMATIONS[plan["action"]]
+    if plan["action"] == "lun":
+        if not saved["data"].get("initiator") and not saved["data"].get("chap_enabled", True): confirmation = "CRIAR LUN ABERTO SEM CHAP"
+        elif not saved["data"].get("initiator"): confirmation = "CRIAR LUN SEM ACL IQN"
+        elif not saved["data"].get("chap_enabled", True): confirmation = "CRIAR LUN ISCSI SEM CHAP"
     if req.get("confirmation") != confirmation: raise Refused("Confirmação explícita não corresponde ao plano.")
     password = req.get("master_password", "")
     master_verify(password)
@@ -289,16 +296,17 @@ def execute(req):
         command(["lvcreate", "--yes", "--size", str(data["size_gib"]) + "G", "--name", lv, data["vg"]], timeout=300)
         # targetcli receives only non-secret configuration. CHAP is set through rtslib properties below,
         # avoiding command history, arguments, and shell traces for the secret.
+        dynamic_acl = not bool(data.get("initiator"))
         script = ("/backstores/block create " + lv + " /dev/" + data["vg"] + "/" + lv + "\n"
                   "/iscsi create " + data["iqn"] + "\n"
-                  "/iscsi/" + data["iqn"] + "/tpg1 set attribute authentication=" + ("1" if data.get("chap_enabled", True) else "0") + " generate_node_acls=0 demo_mode_write_protect=1\n"
+                  "/iscsi/" + data["iqn"] + "/tpg1 set attribute authentication=" + ("1" if data.get("chap_enabled", True) else "0") + " generate_node_acls=" + ("1" if dynamic_acl else "0") + " demo_mode_write_protect=" + ("0" if dynamic_acl else "1") + "\n"
                   "/iscsi/" + data["iqn"] + "/tpg1/portals delete 0.0.0.0 3260\n"
                   "/iscsi/" + data["iqn"] + "/tpg1/portals delete ::0 3260\n"
                   "/iscsi/" + data["iqn"] + "/tpg1/portals delete :: 3260\n"
                   "/iscsi/" + data["iqn"] + "/tpg1/portals create " + data["portal"] + " 3260\n"
                   "/iscsi/" + data["iqn"] + "/tpg1/luns create /backstores/block/" + lv + "\n"
-                  "/iscsi/" + data["iqn"] + "/tpg1/acls create " + data["initiator"] + "\n"
-                  "exit\n")
+                  + (("/iscsi/" + data["iqn"] + "/tpg1/acls create " + data["initiator"] + "\n") if data.get("initiator") else "")
+                  + "exit\n")
         try:
             os.umask(0o077)
             command(["targetcli"], stdin=script, timeout=120)
@@ -306,8 +314,11 @@ def execute(req):
             iscsi = FabricModule("iscsi")
             target = Target(iscsi, wwn=data["iqn"])
             tpg = TPG(target, tag=1)
-            acl = NodeACL(tpg, data["initiator"])
-            if data.get("chap_enabled", True):
+            if dynamic_acl and data.get("chap_enabled", True):
+                tpg.chap_userid = data["chap_user"]
+                tpg.chap_password = chap_password
+            elif not dynamic_acl and data.get("chap_enabled", True):
+                acl = NodeACL(tpg, data["initiator"])
                 acl.chap_userid = data["chap_user"]
                 acl.chap_password = chap_password
             RTSRoot().save_to_file()
@@ -317,16 +328,18 @@ def execute(req):
                 if os.path.isfile(config): os.chmod(config, 0o600)
             command(["systemctl", "enable", "--now", "rtslib-fb-targetctl.service"], timeout=120)
             tree = command(["targetcli", "ls"])
-            if (data["iqn"] not in tree or data["initiator"] not in tree or data["portal"] + ":3260" not in tree
-                    or "mapped_lun0" not in tree or "0.0.0.0:3260" in tree or "[::0]:3260" in tree or "[::]:3260" in tree):
+            attributes = command(["targetcli", "/iscsi/" + data["iqn"] + "/tpg1", "get", "attribute"])
+            if (data["iqn"] not in tree or (data.get("initiator") and data["initiator"] not in tree) or data["portal"] + ":3260" not in tree
+                    or "lun0" not in tree or "0.0.0.0:3260" in tree or "[::0]:3260" in tree or "[::]:3260" in tree):
                 raise Refused("Verificação de target, portal ou mapeamento incompleta.")
+            if ("generate_node_acls=1" in attributes) != dynamic_acl: raise Refused("Política de acesso por IQN não corresponde ao plano.")
             if command(["systemctl", "is-active", "rtslib-fb-targetctl.service"]).strip() != "active":
                 raise Refused("Serviço iSCSI não está ativo após a configuração.")
         except Exception:
             audit("operation_partial", action="lun", plan_hash=digest, iqn=data["iqn"], lv=lv)
             raise
         audit("operation_verified", action="lun", plan_hash=digest, iqn=data["iqn"], lv=lv)
-        return {"ok": True, "message": "Target e LUN criados; portal, ACL e serviço verificados." if data.get("chap_enabled", True) else "Target e LUN criados com ACL exata do iniciador. CHAP está desativado; mantenha a rede iSCSI isolada."}
+        return {"ok": True, "message": "Target e LUN criados; portal, autenticação e serviço verificados." if data.get("chap_enabled", True) else ("Target sem ACL por IQN e sem CHAP. Qualquer host na VLAN iSCSI isolada pode acessar o LUN." if dynamic_acl else "Target e LUN criados com ACL de IQN. CHAP desativado; mantenha a rede iSCSI isolada.")}
     if plan["action"] == "tuning":
         path=Path("/etc/sysctl.d/90-storcore-tuning.conf"); backup=STATE/"tuning-backup.json"
         atomic_json(backup,{"exists":path.exists(),"content":path.read_text() if path.exists() else ""})
