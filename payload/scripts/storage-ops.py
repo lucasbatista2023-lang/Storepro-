@@ -21,7 +21,7 @@ MASTER = ETC / "master-password.json"
 AUDIT = Path("/var/log/r510-storage/operations.jsonl")
 LOCK = STATE / "lock"
 TARGETCLI_HOME = Path("/var/lib/r510-storage/targetcli")
-CONFIRMATIONS = {"vg": "CONFIRMO INICIALIZACAO DO DISCO SELECIONADO", "format_disk": "", "lun": "CONFIRMO LUN NA REDE ISCSI ISOLADA", "portal": "ADICIONAR PORTAL ISCSI EM INTERFACE DEDICADA", "network": "APLICAR REDE", "tuning": "APLICAR TUNING", "raid_action": "CONFIRMO ACAO NA PERC", "raid_create": "CONFIRMO CRIACAO RAID"}
+CONFIRMATIONS = {"vg": "CONFIRMO INICIALIZACAO DO DISCO SELECIONADO", "format_disk": "", "lun": "CONFIRMO LUN NA REDE ISCSI ISOLADA", "extend_lun": "CONFIRMO AUMENTO DE LUN", "portal": "ADICIONAR PORTAL ISCSI EM INTERFACE DEDICADA", "network": "APLICAR REDE", "tuning": "APLICAR TUNING", "raid_action": "CONFIRMO ACAO NA PERC", "raid_create": "CONFIRMO CRIACAO RAID"}
 MEGACLI = Path("/opt/MegaRAID/MegaCli/MegaCli64")
 MEGACLI_LIB = "/opt/MegaRAID/MegaCli/compat:/opt/MegaRAID/MegaCli"
 CURRENT_ACTION = "unknown"
@@ -208,6 +208,28 @@ def format_inventory():
     return result
 
 
+def cache_disk_inventory(raid):
+    result = []
+    ssd_vds = raid.get("ssd_virtual_disks", []) if raid.get("available") else []
+    for disk in devices():
+        item = {**disk, "cache_eligible": False,
+                "cache_reason": "O disco não foi identificado como um disco virtual PERC composto somente por um SSD.",
+                "perc_vd_id": None, "ssd_slot": None}
+        matches = [vd for vd in ssd_vds if abs(disk["size_bytes"] - vd["size_bytes"]) <= max(1024**3, int(vd["size_bytes"] * 0.01))]
+        if len(matches) == 1:
+            vd = matches[0]
+            item.update(perc_vd_id=vd["id"], ssd_slot=vd["slot"])
+            try:
+                checked = check_empty_disk(disk["serial"])
+                item["cache_eligible"] = True
+                item["cache_reason"] = "SSD PERC em volume dedicado, vazio e sem uso ativo detectado."
+                item["serial"] = checked["serial"]
+            except Refused as exc:
+                item["cache_reason"] = str(exc)
+        result.append(item)
+    return result
+
+
 def master_verify(password):
     if not MASTER.exists():
         raise Refused("Configure a senha mestre antes de operações de storage.")
@@ -290,6 +312,49 @@ def iscsi_targets():
                 portals.add(portal.name[:-len(":3260")])
         targets.append({"iqn": target.name, "portals": sorted(portals)})
     return targets
+
+
+def managed_lun_inventory():
+    """Expose only live StorCore LUNs whose active IQN mapping is persisted."""
+    config_path = next((p for p in (Path("/etc/target/saveconfig.json"),
+                                    Path("/etc/rtslib-fb-target/saveconfig.json")) if p.is_file()), None)
+    if not config_path:
+        return []
+    try:
+        saved = read_json(config_path)
+    except Exception:
+        return []
+    targets = {row["iqn"] for row in iscsi_targets()}
+    mappings = {}
+    for obj in saved.get("storage_objects", []):
+        name = str(obj.get("name", ""))
+        if obj.get("plugin") == "block" and re.fullmatch(r"lun_[a-f0-9]{10}", name):
+            mappings["/backstores/block/" + name] = name
+    lvs = json.loads(command(["lvs", "--reportformat", "json", "--units", "g", "--nosuffix", "-o", "vg_name,lv_name,lv_size,lv_path"]))
+    rows = {(r["vg_name"].strip(), r["lv_name"].strip()): r for rep in lvs.get("report", []) for r in rep.get("lv", [])}
+    result = []
+    for target in saved.get("targets", []):
+        iqn = str(target.get("wwn", ""))
+        if iqn not in targets or not re.fullmatch(r"iqn\.[0-9]{4}-[0-9]{2}\.[A-Za-z0-9.-]+:[A-Za-z0-9._:-]+", iqn):
+            continue
+        for tpg in target.get("tpgs", []):
+            for lun in tpg.get("luns", []):
+                backstore = str(lun.get("storage_object", ""))
+                lv_name = mappings.get(backstore)
+                if not lv_name:
+                    continue
+                found = [(vg, name, row) for (vg, name), row in rows.items() if name == lv_name and re.fullmatch(r"storcore_[a-f0-9]{8,16}", vg)]
+                if len(found) != 1:
+                    continue
+                vg, name, row = found[0]
+                try:
+                    size_gib = float(row["lv_size"].strip())
+                    lv_path = row["lv_path"].strip()
+                except (KeyError, ValueError):
+                    continue
+                if size_gib > 0 and lv_path == f"/dev/{vg}/{name}":
+                    result.append({"iqn": iqn, "vg": vg, "lv": name, "lv_path": lv_path, "size_gib": size_gib})
+    return result
 
 
 def megacli(args, timeout=30):
@@ -484,6 +549,33 @@ def prepare_lun(req):
                     {"vg": vg, "size_gib": size, "iqn": iqn, "initiator": initiator, "portal": portal, "chap_user": chap_user, "chap_enabled": chap_enabled})
 
 
+def prepare_extend_lun(req):
+    lv_path = str(req.get("lv_path", "")); amount = req.get("size_gib")
+    if not isinstance(amount, int) or isinstance(amount, bool) or amount < 1:
+        raise Refused("Informe um aumento de pelo menos 1 GiB.")
+    matches = [row for row in managed_lun_inventory() if row["lv_path"] == lv_path]
+    if len(matches) != 1:
+        raise Refused("LUN StorCore ativa não identificada de forma única; nenhuma alteração foi feita.")
+    lun = matches[0]
+    vgs = json.loads(command(["vgs", "--reportformat", "json", "--units", "b", "--nosuffix", "-o", "vg_name,vg_free"]))
+    free_rows = [v for rep in vgs.get("report", []) for v in rep.get("vg", []) if v["vg_name"].strip() == lun["vg"]]
+    if len(free_rows) != 1:
+        raise Refused("Grupo StorCore não encontrado.")
+    free = int(float(free_rows[0]["vg_free"].strip()))
+    if amount * 1024**3 > free - 1024**3:
+        raise Refused("O aumento excede o espaço livre, preservando reserva mínima de 1 GiB.")
+    return make_plan("extend_lun", {
+        "Ação": "Aumentar capacidade de uma LUN iSCSI existente", "Grupo": lun["vg"],
+        "LUN": lun["lv_path"], "Target": lun["iqn"],
+        "Tamanho atual (GiB)": round(lun["size_gib"], 2), "Aumento (GiB)": amount,
+        "Novo tamanho aproximado (GiB)": round(lun["size_gib"] + amount, 2),
+        "Espaço livre restante aproximado (GiB)": round(free / 1024**3 - amount, 2),
+        "Interrupção": "A aplicação aumenta o dispositivo de bloco ativo sem reiniciar o serviço iSCSI. Pode ser necessário atualizar/rescanear o dispositivo no VMware.",
+        "Impacto": "A capacidade apresentada ao host aumenta; filesystem/datastore não é expandido automaticamente. Revise o destino no VMware antes de continuar."
+    }, {"vg": lun["vg"], "lv": lun["lv"], "lv_path": lun["lv_path"], "iqn": lun["iqn"], "size_gib": amount,
+        "current_size_gib": lun["size_gib"]})
+
+
 def prepare_portal(req):
     iqn = str(req.get("iqn", "")).strip(); portal = str(req.get("portal", "")).strip()
     if not re.fullmatch(r"iqn\.[0-9]{4}-[0-9]{2}\.[A-Za-z0-9.-]+:[A-Za-z0-9._:-]+", iqn): raise Refused("IQN do target inválido.")
@@ -619,6 +711,26 @@ def execute(req):
             raise Refused("A formatação falhou após iniciar. O disco pode estar parcialmente alterado; confira o estado antes de qualquer nova tentativa.") from exc
         audit("operation_verified", action="format_disk", plan_hash=digest, device=disk["path"], serial=disk["serial"])
         return {"ok": True, "message": "Disco zerado: sem tabela de partições e sem assinaturas detectadas. Nenhum PV/VG ou filesystem foi criado. Atualize o inventário e use separadamente Criar grupo em disco vazio."}
+    if plan["action"] == "extend_lun":
+        current = [row for row in managed_lun_inventory() if row["lv_path"] == data["lv_path"] and row["iqn"] == data["iqn"]]
+        if len(current) != 1 or abs(current[0]["size_gib"] - data["current_size_gib"]) > 0.1:
+            raise Refused("A LUN ou sua capacidade mudou desde a revisão. Gere novo plano; nenhum comando foi executado.")
+        vgs = json.loads(command(["vgs", "--reportformat", "json", "--units", "b", "--nosuffix", "-o", "vg_name,vg_free"]))
+        free_rows = [v for rep in vgs.get("report", []) for v in rep.get("vg", []) if v["vg_name"].strip() == data["vg"]]
+        if len(free_rows) != 1 or data["size_gib"] * 1024**3 > int(float(free_rows[0]["vg_free"].strip())) - 1024**3:
+            raise Refused("O espaço livre mudou desde a revisão; gere novo plano. Nenhum comando foi executado.")
+        try:
+            command(["lvextend", "--yes", "--size", "+" + str(data["size_gib"]) + "G", data["lv_path"]], timeout=300)
+            lvs = json.loads(command(["lvs", "--reportformat", "json", "--units", "g", "--nosuffix", "-o", "vg_name,lv_name,lv_size"]))
+            actual = [row for rep in lvs.get("report", []) for row in rep.get("lv", [])
+                      if row["vg_name"].strip() == data["vg"] and row["lv_name"].strip() == data["lv"]]
+            if len(actual) != 1 or float(actual[0]["lv_size"].strip()) < data["current_size_gib"] + data["size_gib"] * 0.99:
+                raise Refused("O aumento foi solicitado, mas a nova capacidade não foi confirmada. Confira o estado do LUN antes de repetir.")
+        except Exception:
+            audit("operation_partial", action="extend_lun", plan_hash=digest, vg=data["vg"], lv=data["lv"])
+            raise
+        audit("operation_verified", action="extend_lun", plan_hash=digest, vg=data["vg"], lv=data["lv"], increase_gib=data["size_gib"])
+        return {"ok": True, "message": "Capacidade da LUN aumentada e verificada. O serviço iSCSI não foi reiniciado; atualize/rescan o dispositivo no VMware. Expanda o datastore/partição separadamente no host, depois de validar o tamanho apresentado."}
     if plan["action"] == "raid_create":
         current = raid_status()
         if not current.get("available") or len(current["virtual_drives"]) != data["virtual_drive_count"]:
@@ -804,17 +916,18 @@ def main():
     try: request = json.load(sys.stdin)
     except Exception: raise Refused("Pedido JSON inválido.")
     action = request.get("action")
-    CURRENT_ACTION = action if isinstance(action, str) and action in {"status", "setup_master", "prepare_vg", "prepare_format_disk", "prepare_lun", "prepare_portal", "prepare_network", "prepare_tuning", "prepare_raid_action", "prepare_raid_create", "confirm_network", "execute"} else "unknown"
+    CURRENT_ACTION = action if isinstance(action, str) and action in {"status", "setup_master", "prepare_vg", "prepare_format_disk", "prepare_lun", "prepare_extend_lun", "prepare_portal", "prepare_network", "prepare_tuning", "prepare_raid_action", "prepare_raid_create", "confirm_network", "execute"} else "unknown"
     if action == "status":
         print(json.dumps({"master_configured": MASTER.exists(), "disks": devices(), "vg_disks": vg_disk_inventory(), "format_disks": format_inventory(), "portals": iscsi_portals(),
                           "vgs": json.loads(command(["vgs", "--reportformat", "json", "--units", "g", "-o", "vg_name,vg_size,vg_free"])), "targets": iscsi_targets(),
-                           "network_pending": (STATE / "network-backup.json").exists(), "raid": raid_status()}))
+                          "network_pending": (STATE / "network-backup.json").exists(), "raid": raid_status(), "luns": managed_lun_inventory()}))
     elif action == "setup_master":
         result = create_master(str(request.get("password", "")), str(request.get("confirm", "")))
         print(json.dumps(result))
     elif action == "prepare_vg": print(json.dumps(prepare_vg(request)))
     elif action == "prepare_format_disk": print(json.dumps(prepare_format_disk(request)))
     elif action == "prepare_lun": print(json.dumps(prepare_lun(request)))
+    elif action == "prepare_extend_lun": print(json.dumps(prepare_extend_lun(request)))
     elif action == "prepare_portal": print(json.dumps(prepare_portal(request)))
     elif action == "prepare_network": print(json.dumps(prepare_network(request)))
     elif action == "prepare_tuning": print(json.dumps(prepare_tuning(request)))
