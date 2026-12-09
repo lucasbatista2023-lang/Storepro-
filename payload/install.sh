@@ -51,6 +51,7 @@ install -d -m 0755 /usr/share/cockpit/r510-storage
 install -m 0644 "$PAYLOAD_ROOT/cockpit/r510-storage/manifest.json" /usr/share/cockpit/r510-storage/manifest.json
 install -m 0644 "$PAYLOAD_ROOT/cockpit/r510-storage/index.html" /usr/share/cockpit/r510-storage/index.html
 install -m 0644 "$PAYLOAD_ROOT/cockpit/r510-storage/r510.js" /usr/share/cockpit/r510-storage/r510.js
+install -m 0644 "$PAYLOAD_ROOT/cockpit/r510-storage/r510.css" /usr/share/cockpit/r510-storage/r510.css
 
 # Prefer HTTPS on 443 bound to the active management route. Preserve an existing listener.
 if ! ss -H -ltn 'sport = :443' | grep -q .; then
