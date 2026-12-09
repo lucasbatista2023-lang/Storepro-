@@ -198,7 +198,7 @@ class Handler(BaseHTTPRequestHandler):
             if not session:
                 self.send_json(403, {'error':'Sessão encerrada ou token de proteção inválido.'}); return
             if path == '/api/storage':
-                allowed = {'prepare_vg','prepare_lun','prepare_network','prepare_tuning','execute','setup_master','confirm_network'}
+                allowed = {'prepare_vg','prepare_lun','prepare_portal','prepare_network','prepare_tuning','execute','setup_master','confirm_network'}
                 if data.get('action') not in allowed:
                     self.send_json(400, {'error':'Ação de storage indisponível.'}); return
                 result = invoke_helper(data)

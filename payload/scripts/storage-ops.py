@@ -20,7 +20,7 @@ MASTER = ETC / "master-password.json"
 AUDIT = Path("/var/log/r510-storage/operations.jsonl")
 LOCK = STATE / "lock"
 TARGETCLI_HOME = Path("/var/lib/r510-storage/targetcli")
-CONFIRMATIONS = {"vg": "CONFIRMO INICIALIZACAO DO DISCO SELECIONADO", "lun": "CONFIRMO LUN NA REDE ISCSI ISOLADA", "network": "APLICAR REDE", "tuning": "APLICAR TUNING"}
+CONFIRMATIONS = {"vg": "CONFIRMO INICIALIZACAO DO DISCO SELECIONADO", "lun": "CONFIRMO LUN NA REDE ISCSI ISOLADA", "portal": "ADICIONAR PORTAL ISCSI EM INTERFACE DEDICADA", "network": "APLICAR REDE", "tuning": "APLICAR TUNING"}
 CURRENT_ACTION = "unknown"
 
 
@@ -172,6 +172,19 @@ def iscsi_portals():
     return ips
 
 
+def iscsi_targets():
+    root = Path("/sys/kernel/config/target/iscsi")
+    targets = []
+    if not root.is_dir(): return targets
+    for target in sorted(p for p in root.iterdir() if p.is_dir() and p.name.startswith("iqn.")):
+        portals = set()
+        for portal in target.glob("tpgt_*/np/*"):
+            if portal.is_dir() and portal.name.endswith(":3260"):
+                portals.add(portal.name[:-len(":3260")])
+        targets.append({"iqn": target.name, "portals": sorted(portals)})
+    return targets
+
+
 def prepare_vg(req):
     raise Refused("A criação de PV/VG grava no disco e permanece bloqueada neste painel para proteger os dados. Nenhuma alteração foi feita.")
 
@@ -199,6 +212,27 @@ def prepare_lun(req):
                     "Interrupção": "Nenhum target existente será alterado; o serviço iSCSI será habilitado após a configuração.",
                     "Impacto": ("Sem IQN, o target aceita qualquer iniciador alcançável pela interface/VLAN iSCSI. CHAP será a única autenticação." if chap_enabled else "Sem IQN e sem CHAP, qualquer host na rede/VLAN iSCSI isolada poderá acessar e gravar no LUN; não conecte essa rede a redes de usuários." ) if not initiator else ("O target ficará disponível pela interface iSCSI selecionada; confirme que pertence a uma VLAN/rede dedicada." if chap_enabled else "Sem CHAP, o tráfego não terá credenciais. O acesso exige correspondência com o IQN configurado; use somente VLAN iSCSI isolada.")},
                     {"vg": vg, "size_gib": size, "iqn": iqn, "initiator": initiator, "portal": portal, "chap_user": chap_user, "chap_enabled": chap_enabled})
+
+
+def prepare_portal(req):
+    iqn = str(req.get("iqn", "")).strip(); portal = str(req.get("portal", "")).strip()
+    if not re.fullmatch(r"iqn\.[0-9]{4}-[0-9]{2}\.[A-Za-z0-9.-]+:[A-Za-z0-9._:-]+", iqn): raise Refused("IQN do target inválido.")
+    try: portal = str(ipaddress.IPv4Address(portal))
+    except ValueError: raise Refused("Portal deve ser um endereço IPv4 ativo.")
+    targets = iscsi_targets()
+    target = next((t for t in targets if t["iqn"] == iqn), None)
+    if not target: raise Refused("Target iSCSI não encontrado no kernel.")
+    if not (Path("/sys/kernel/config/target/iscsi") / iqn / "tpgt_1").is_dir(): raise Refused("Target não possui o grupo de portais esperado; operação bloqueada.")
+    if portal in target["portals"]: raise Refused("Esse target já possui portal nessa interface.")
+    if any(portal in t["portals"] for t in targets if t["iqn"] != iqn): raise Refused("Essa interface já está vinculada a outro target iSCSI.")
+    available = {p["address"]: p["interface"] for p in iscsi_portals()}
+    if portal not in available: raise Refused("Selecione somente um endereço ativo em interface dedicada, sem rota padrão.")
+    return make_plan("portal", {"Ação": "Adicionar caminho de rede ao target/LUN existente", "IQN target": iqn,
+                    "Novo portal dedicado:3260": f"{portal} ({available[portal]})", "Portais atuais preservados": target["portals"],
+                    "Interrupção": "O portal atual e as sessões existentes não serão reiniciados; o novo listener será adicionado ao mesmo target.",
+                    "Impacto de segurança": "O target mantém a autenticação atual. Sem IQN iniciador e sem CHAP, qualquer host alcançável pela VLAN ligada a esta interface poderá acessar e gravar no LUN. Use somente rede iSCSI isolada.",
+                    "VMware": "Configure também o adaptador VMkernel e o caminho/Multi-Path no VMware para usar esta segunda interface."},
+                    {"iqn": iqn, "portal": portal})
 
 
 def prepare_network(req):
@@ -356,6 +390,34 @@ def execute(req):
             raise
         audit("operation_verified", action="lun", plan_hash=digest, iqn=data["iqn"], lv=lv)
         return {"ok": True, "message": "Target e LUN criados; portal, autenticação e serviço verificados." if data.get("chap_enabled", True) else ("Target sem ACL por IQN e sem CHAP. Qualquer host na VLAN iSCSI isolada pode acessar o LUN." if dynamic_acl else "Target e LUN criados com ACL de IQN. CHAP desativado; mantenha a rede iSCSI isolada.")}
+    if plan["action"] == "portal":
+        iqn = data["iqn"]; portal = data["portal"]
+        targets = iscsi_targets()
+        target = next((t for t in targets if t["iqn"] == iqn), None)
+        available = {p["address"] for p in iscsi_portals()}
+        if not target: raise Refused("Target iSCSI não está mais carregado.")
+        if not (Path("/sys/kernel/config/target/iscsi") / iqn / "tpgt_1").is_dir(): raise Refused("Grupo de portais do target mudou; nenhuma alteração foi feita.")
+        if portal in target["portals"]: raise Refused("O portal já foi adicionado; nenhuma alteração foi feita.")
+        if any(portal in t["portals"] for t in targets if t["iqn"] != iqn): raise Refused("A interface foi vinculada a outro target; nenhuma alteração foi feita.")
+        if portal not in available: raise Refused("A interface dedicada mudou ou ficou indisponível; nenhuma alteração foi feita.")
+        configfs_np = Path("/sys/kernel/config/target/iscsi") / iqn / "tpgt_1" / "np" / (portal + ":3260")
+        script = f"/iscsi/{iqn}/tpg1/portals create {portal} 3260\nexit\n"
+        try:
+            command(["targetcli"], stdin=script, timeout=30)
+            from rtslib_fb import RTSRoot
+            RTSRoot().save_to_file()
+            if not configfs_np.is_dir(): raise Refused("Novo portal não apareceu no target ativo.")
+            if not any(p["address"] == portal for p in iscsi_portals()): raise Refused("A interface deixou de estar ativa durante a configuração.")
+            if portal + ":3260" not in command(["ss", "-H", "-ltn"]): raise Refused("A porta 3260 não ficou em escuta no novo endereço.")
+            saved_configs = [Path(p) for p in ("/etc/rtslib-fb-target/saveconfig.json", "/etc/target/saveconfig.json") if Path(p).is_file()]
+            if not saved_configs or not any(portal + ":3260" in cfg.read_text(encoding="utf-8") for cfg in saved_configs):
+                raise Refused("Portal ativo, mas a configuração persistente não foi confirmada.")
+            for cfg in saved_configs: os.chmod(cfg, 0o600)
+        except Exception:
+            audit("operation_partial", action="portal", plan_hash=digest, iqn=iqn, portal=portal)
+            raise
+        audit("operation_verified", action="portal", plan_hash=digest, iqn=iqn, portal=portal)
+        return {"ok": True, "message": f"Segundo portal adicionado e salvo: {portal}:3260. O portal e as sessões existentes foram mantidos."}
     if plan["action"] == "tuning":
         path=Path("/etc/sysctl.d/90-storcore-tuning.conf"); backup=STATE/"tuning-backup.json"
         atomic_json(backup,{"exists":path.exists(),"content":path.read_text() if path.exists() else ""})
@@ -406,16 +468,17 @@ def main():
     try: request = json.load(sys.stdin)
     except Exception: raise Refused("Pedido JSON inválido.")
     action = request.get("action")
-    CURRENT_ACTION = action if isinstance(action, str) and action in {"status", "setup_master", "prepare_vg", "prepare_lun", "prepare_network", "prepare_tuning", "confirm_network", "execute"} else "unknown"
+    CURRENT_ACTION = action if isinstance(action, str) and action in {"status", "setup_master", "prepare_vg", "prepare_lun", "prepare_portal", "prepare_network", "prepare_tuning", "confirm_network", "execute"} else "unknown"
     if action == "status":
         print(json.dumps({"master_configured": MASTER.exists(), "disks": devices(), "portals": iscsi_portals(),
-                          "vgs": json.loads(command(["vgs", "--reportformat", "json", "--units", "g", "-o", "vg_name,vg_size,vg_free"])),
+                          "vgs": json.loads(command(["vgs", "--reportformat", "json", "--units", "g", "-o", "vg_name,vg_size,vg_free"])), "targets": iscsi_targets(),
                           "network_pending": (STATE / "network-backup.json").exists()}))
     elif action == "setup_master":
         result = create_master(str(request.get("password", "")), str(request.get("confirm", "")))
         print(json.dumps(result))
     elif action == "prepare_vg": print(json.dumps(prepare_vg(request)))
     elif action == "prepare_lun": print(json.dumps(prepare_lun(request)))
+    elif action == "prepare_portal": print(json.dumps(prepare_portal(request)))
     elif action == "prepare_network": print(json.dumps(prepare_network(request)))
     elif action == "prepare_tuning": print(json.dumps(prepare_tuning(request)))
     elif action == "confirm_network":
