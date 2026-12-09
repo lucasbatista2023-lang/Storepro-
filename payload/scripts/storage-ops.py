@@ -447,26 +447,15 @@ def prepare_vg(req):
 def prepare_format_disk(req):
     serial = str(req.get("serial", ""))
     disk, members, signatures = check_format_disk(serial)
-    report = json.loads(command(["vgs", "--reportformat", "json", "-o", "vg_name"]))
-    names = {row["vg_name"].strip() for section in report.get("report", []) for row in section.get("vg", [])}
-    name = ""
-    for _ in range(32):
-        candidate = "storcore_" + secrets.token_hex(4)
-        if candidate not in names:
-            name = candidate
-            break
-    if not name:
-        raise Refused("Não foi possível reservar um nome único para o grupo; tente novamente.")
-    phrase = f"FORMATAR E APAGAR DADOS DE {disk['path']} SERIAL {disk['serial'][-8:].upper()}"
-    details = {"Ação": "Apagar assinaturas e criar grupo StorCore (LVM)", "Dispositivo": disk["path"],
+    phrase = f"ZERAR DISCO {disk['path']} SERIAL {disk['serial'][-8:].upper()}"
+    details = {"Ação": "Remover partições e assinaturas; deixar o disco sem inicialização", "Dispositivo": disk["path"],
         "Modelo": disk["model"] or "Desconhecido", "Serial completo": disk["serial"], "Capacidade (bytes)": disk["size_bytes"],
         "Partições atingidas": members[1:], "Sistemas de arquivos/assinaturas detectados": signatures or "Nenhuma assinatura detectada",
-        "Grupo a criar": name,
-        "PERDA DE DADOS": "Esta ação remove assinaturas de filesystem e tabela de partições do disco selecionado e destrói o acesso aos dados existentes. A recuperação pode ser impossível. Faça backup antes de confirmar.",
+        "PERDA DE DADOS": "Esta ação remove assinaturas de filesystem e tabela de partições do disco selecionado e destrói o acesso normal aos dados existentes. A recuperação pode ser impossível. Faça backup antes de confirmar.",
         "Proteções": "O StorCore bloqueia discos montados, swap, PVs LVM e dispositivos com dependências ativas. Serial, partições e assinaturas serão revalidados antes da escrita.",
         "Disponibilidade": "Nenhum serviço será reiniciado; o disco escolhido ficará indisponível durante a inicialização.",
-        "Resultado": "Será criado um PV e grupo LVM. Nenhum filesystem será criado nem o grupo será montado automaticamente."}
-    return make_plan("format_disk", details, {"serial": serial, "name": name, "members": members,
+        "Resultado": "O disco ficará sem tabela de partições e sem assinaturas de filesystem. Nenhum PV/VG será criado e nenhum filesystem será montado. Depois, use separadamente Criar grupo em disco vazio."}
+    return make_plan("format_disk", details, {"serial": serial, "members": members,
         "signatures": signatures, "confirmation": phrase})
 
 
@@ -616,19 +605,20 @@ def execute(req):
         try:
             for path_to_clear in [p for p in sorted(members, key=len, reverse=True) if p != disk["path"]] + [disk["path"]]:
                 command(["wipefs", "--all", "--force", path_to_clear], timeout=60)
-            command(["blockdev", "--rereadpt", disk["path"]], timeout=30)
+            if any(p != disk["path"] for p in members):
+                command(["partx", "--delete", disk["path"]], timeout=30)
             command(["udevadm", "settle", "--timeout=30"], timeout=40)
-            command(["pvcreate", "--yes", disk["path"]], timeout=120)
-            command(["vgcreate", data["name"], disk["path"]], timeout=120)
-            pv_output = command(["pvs", "--noheadings", "-o", "pv_name,vg_name", disk["path"]]).split()
-            vg_output = command(["vgs", "--noheadings", "-o", "vg_name", data["name"]]).split()
-            if data["name"] not in pv_output or data["name"] not in vg_output:
-                raise Refused("O PV/VG foi criado, mas a validação final do grupo não corresponde ao plano.")
+            remaining = disk_inventory()
+            if any(row.get("parent") == disk["path"] for row in remaining):
+                raise Refused("As partições antigas ainda aparecem no kernel; o disco não foi liberado para novo uso.")
+            remaining_signatures = command(["wipefs", "--noheadings", "--output", "TYPE,OFFSET", disk["path"]]).strip()
+            if remaining_signatures:
+                raise Refused("Ainda há assinaturas no disco; o disco não foi liberado para novo uso.")
         except Exception as exc:
             audit("operation_partial", action="format_disk", plan_hash=digest, device=disk["path"], serial=disk["serial"])
             raise Refused("A formatação falhou após iniciar. O disco pode estar parcialmente alterado; confira o estado antes de qualquer nova tentativa.") from exc
-        audit("operation_verified", action="format_disk", plan_hash=digest, device=disk["path"], serial=disk["serial"], vg=data["name"])
-        return {"ok": True, "message": "Disco formatado e grupo StorCore criado e verificado: " + data["name"] + ". Nenhum filesystem foi criado ou montado."}
+        audit("operation_verified", action="format_disk", plan_hash=digest, device=disk["path"], serial=disk["serial"])
+        return {"ok": True, "message": "Disco zerado: sem tabela de partições e sem assinaturas detectadas. Nenhum PV/VG ou filesystem foi criado. Atualize o inventário e use separadamente Criar grupo em disco vazio."}
     if plan["action"] == "raid_create":
         current = raid_status()
         if not current.get("available") or len(current["virtual_drives"]) != data["virtual_drive_count"]:
