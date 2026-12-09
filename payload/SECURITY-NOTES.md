@@ -13,4 +13,5 @@
 - NFS está fora do escopo desta linha de desenvolvimento.
 - LIO/targetcli, LVM thin provisioning e UNMAP ainda exigem integração e validação ponta a ponta antes de uso em produção.
 - Criação PV/VG é permitida somente em disco integralmente vazio, revalidado por serial, sem partições, montagem ou assinaturas. Exige revisão de impacto, senha mestre por operação e confirmação explícita. Criação de LUN novo mantém as mesmas proteções. Exclusão e alteração de objetos existentes continuam indisponíveis.
-- Operações de RAID/PERC, exclusão, filesystem, cache, alterações de targets existentes e UNMAP continuam indisponíveis.
+- Formatar para uso no StorCore remove assinaturas e partições e cria PV/VG. A análise bloqueia discos montados, usados por swap/LVM ou com dependências ativas; a execução revalida identidade e assinaturas e exige frase específica, revisão e senha mestre. Isso apaga os dados do disco selecionado.
+- Operações de RAID/PERC, exclusão de grupos/LUNs, criação de filesystem, cache, alterações de targets existentes e UNMAP continuam indisponíveis.

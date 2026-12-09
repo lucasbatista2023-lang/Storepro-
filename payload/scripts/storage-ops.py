@@ -8,6 +8,7 @@ import json
 import os
 import re
 import secrets
+import stat
 import subprocess
 import sys
 import time
@@ -20,7 +21,7 @@ MASTER = ETC / "master-password.json"
 AUDIT = Path("/var/log/r510-storage/operations.jsonl")
 LOCK = STATE / "lock"
 TARGETCLI_HOME = Path("/var/lib/r510-storage/targetcli")
-CONFIRMATIONS = {"vg": "CONFIRMO INICIALIZACAO DO DISCO SELECIONADO", "lun": "CONFIRMO LUN NA REDE ISCSI ISOLADA", "portal": "ADICIONAR PORTAL ISCSI EM INTERFACE DEDICADA", "network": "APLICAR REDE", "tuning": "APLICAR TUNING", "raid_action": "CONFIRMO ACAO NA PERC", "raid_create": "CONFIRMO CRIACAO RAID"}
+CONFIRMATIONS = {"vg": "CONFIRMO INICIALIZACAO DO DISCO SELECIONADO", "format_disk": "", "lun": "CONFIRMO LUN NA REDE ISCSI ISOLADA", "portal": "ADICIONAR PORTAL ISCSI EM INTERFACE DEDICADA", "network": "APLICAR REDE", "tuning": "APLICAR TUNING", "raid_action": "CONFIRMO ACAO NA PERC", "raid_create": "CONFIRMO CRIACAO RAID"}
 MEGACLI = Path("/opt/MegaRAID/MegaCli/MegaCli64")
 MEGACLI_LIB = "/opt/MegaRAID/MegaCli/compat:/opt/MegaRAID/MegaCli"
 CURRENT_ACTION = "unknown"
@@ -139,6 +140,74 @@ def rescan_megaraid_bus():
     command(["udevadm", "settle", "--timeout=30"], timeout=40)
 
 
+def check_format_disk(serial):
+    matches = [d for d in devices() if d["serial"] == serial and serial]
+    if len(matches) != 1:
+        raise Refused("Disco não identificado de forma única por serial; formatação bloqueada.")
+    disk = matches[0]
+    if disk["read_only"] or not disk["size_bytes"]:
+        raise Refused("Disco somente leitura ou com tamanho inválido; formatação bloqueada.")
+    if not re.fullmatch(r"/dev/[A-Za-z0-9._/-]+", disk["path"] or "") or "/../" in disk["path"]:
+        raise Refused("Caminho do dispositivo inválido; formatação bloqueada.")
+    rows = disk_inventory()
+    descendants = {disk["path"]}
+    changed = True
+    while changed:
+        changed = False
+        for row in rows:
+            if row.get("parent") in descendants and row.get("path") not in descendants:
+                descendants.add(row["path"])
+                changed = True
+    members = [row for row in rows if row.get("path") in descendants]
+    if any(mp for row in members for mp in (row.get("mountpoints") or []) if mp):
+        raise Refused("Disco ou partição está montado; formatação bloqueada para proteger o sistema e os dados.")
+    swaps = command(["swapon", "--show", "--noheadings", "--raw", "--output", "NAME"]).splitlines()
+    if any(Path(s.strip()).resolve() == Path(p).resolve() for s in swaps for p in descendants if s.strip()):
+        raise Refused("Disco ou partição está em uso como swap; formatação bloqueada.")
+    pv_report = json.loads(command(["pvs", "--reportformat", "json", "-o", "pv_name"]))
+    pvs = [row["pv_name"].strip() for report in pv_report.get("report", []) for row in report.get("pv", [])]
+    if any(Path(pv).resolve() == Path(p).resolve() for pv in pvs for p in descendants):
+        raise Refused("Disco ou partição pertence a um volume LVM; formatação bloqueada.")
+    for path in descendants:
+        holders = Path("/sys/class/block") / Path(path).name / "holders"
+        try:
+            if any(holders.iterdir()):
+                raise Refused("Disco ou partição tem dispositivo ativo dependente; formatação bloqueada.")
+        except FileNotFoundError:
+            continue
+    device_numbers = {os.stat(path).st_rdev for path in descendants}
+    for fd in Path("/proc").glob("[0-9]*/fd/*"):
+        try:
+            opened = os.stat(fd)
+            if stat.S_ISBLK(opened.st_mode) and opened.st_rdev in device_numbers:
+                raise Refused("Disco ou partição está aberto por um processo; formatação bloqueada.")
+        except (FileNotFoundError, PermissionError, ProcessLookupError):
+            continue
+    signatures = []
+    for path in sorted(descendants):
+        found = command(["wipefs", "--noheadings", "--output", "TYPE,OFFSET", path]).strip()
+        if found:
+            signatures.append({"dispositivo": path, "assinaturas": found})
+    return disk, sorted(descendants), signatures
+
+
+def format_inventory():
+    result = []
+    for disk in devices():
+        item = {**disk, "format_eligible": False, "format_reason": "Serial indisponível; identidade insuficiente para uma operação destrutiva.", "signatures": []}
+        if disk["serial"]:
+            try:
+                checked, members, signatures = check_format_disk(disk["serial"])
+                item.update(format_eligible=True, format_reason="Sem montagem, swap, LVM ou dependências ativas; requer confirmação para apagar." if signatures else "Sem uso ativo detectado; a confirmação ainda será exigida.", signatures=signatures,
+                            partitions=[{"path": row["path"], "size_bytes": int(row.get("size") or 0), "filesystem": row.get("fstype") or ""} for row in disk_inventory() if row.get("path") in members and row.get("path") != checked["path"]])
+            except Refused as exc:
+                item["format_reason"] = str(exc)
+            except OSError:
+                item["format_reason"] = "O dispositivo mudou durante o inventário; atualize e tente novamente."
+        result.append(item)
+    return result
+
+
 def master_verify(password):
     if not MASTER.exists():
         raise Refused("Configure a senha mestre antes de operações de storage.")
@@ -188,7 +257,7 @@ def make_plan(action, details, data):
     atomic_json(PENDING / (token + ".json"), {"plan": plan, "hash": digest, "data": data}, 0o600)
     audit("plan_created", action=action, plan_hash=digest)
     confirmation = CONFIRMATIONS[action]
-    if action in {"raid_action", "raid_create"}: confirmation = data["confirmation"]
+    if action in {"raid_action", "raid_create", "format_disk"}: confirmation = data["confirmation"]
     if action == "lun":
         if not data.get("initiator") and not data.get("chap_enabled", True): confirmation = "CRIAR LUN ABERTO SEM CHAP"
         elif not data.get("initiator"): confirmation = "CRIAR LUN SEM ACL IQN"
@@ -375,6 +444,32 @@ def prepare_vg(req):
     return make_plan("vg", details, {"serial": serial, "name": name})
 
 
+def prepare_format_disk(req):
+    serial = str(req.get("serial", ""))
+    disk, members, signatures = check_format_disk(serial)
+    report = json.loads(command(["vgs", "--reportformat", "json", "-o", "vg_name"]))
+    names = {row["vg_name"].strip() for section in report.get("report", []) for row in section.get("vg", [])}
+    name = ""
+    for _ in range(32):
+        candidate = "storcore_" + secrets.token_hex(4)
+        if candidate not in names:
+            name = candidate
+            break
+    if not name:
+        raise Refused("Não foi possível reservar um nome único para o grupo; tente novamente.")
+    phrase = f"FORMATAR E APAGAR DADOS DE {disk['path']} SERIAL {disk['serial'][-8:].upper()}"
+    details = {"Ação": "Apagar assinaturas e criar grupo StorCore (LVM)", "Dispositivo": disk["path"],
+        "Modelo": disk["model"] or "Desconhecido", "Serial completo": disk["serial"], "Capacidade (bytes)": disk["size_bytes"],
+        "Partições atingidas": members[1:], "Sistemas de arquivos/assinaturas detectados": signatures or "Nenhuma assinatura detectada",
+        "Grupo a criar": name,
+        "PERDA DE DADOS": "Esta ação remove assinaturas de filesystem e tabela de partições do disco selecionado e destrói o acesso aos dados existentes. A recuperação pode ser impossível. Faça backup antes de confirmar.",
+        "Proteções": "O StorCore bloqueia discos montados, swap, PVs LVM e dispositivos com dependências ativas. Serial, partições e assinaturas serão revalidados antes da escrita.",
+        "Disponibilidade": "Nenhum serviço será reiniciado; o disco escolhido ficará indisponível durante a inicialização.",
+        "Resultado": "Será criado um PV e grupo LVM. Nenhum filesystem será criado nem o grupo será montado automaticamente."}
+    return make_plan("format_disk", details, {"serial": serial, "name": name, "members": members,
+        "signatures": signatures, "confirmation": phrase})
+
+
 def prepare_lun(req):
     vg = str(req.get("vg", "")); size = req.get("size_gib"); iqn = str(req.get("iqn", "")); initiator = str(req.get("initiator", "")); portal = str(req.get("portal", "")); chap_user = str(req.get("chap_user", "")); chap_enabled = req.get("chap_enabled", True)
     if not isinstance(chap_enabled, bool): raise Refused("Opção CHAP inválida.")
@@ -499,6 +594,7 @@ def execute(req):
     digest = hashlib.sha256(json.dumps(plan, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     if not hmac.compare_digest(digest, saved["hash"]) or req.get("plan_hash") != digest: raise Refused("Plano alterado; gere novamente.")
     confirmation = CONFIRMATIONS[plan["action"]]
+    if plan["action"] == "format_disk": confirmation = saved["data"].get("confirmation", "")
     if plan["action"] in {"raid_action", "raid_create"}: confirmation = saved["data"].get("confirmation", "")
     if plan["action"] == "lun":
         if not saved["data"].get("initiator") and not saved["data"].get("chap_enabled", True): confirmation = "CRIAR LUN ABERTO SEM CHAP"
@@ -511,6 +607,28 @@ def execute(req):
     path.unlink()
     audit("operation_authorized", action=plan["action"], plan_hash=digest)
     data = saved["data"]
+    if plan["action"] == "format_disk":
+        disk, members, signatures = check_format_disk(data["serial"])
+        if (members != data["members"] or signatures != data["signatures"]
+                or disk["path"] != plan["details"]["Dispositivo"]
+                or disk["serial"] != plan["details"]["Serial completo"]):
+            raise Refused("O disco, as partições ou as assinaturas mudaram desde a revisão. Nada foi formatado; gere novo plano.")
+        try:
+            for path_to_clear in [p for p in sorted(members, key=len, reverse=True) if p != disk["path"]] + [disk["path"]]:
+                command(["wipefs", "--all", "--force", path_to_clear], timeout=60)
+            command(["blockdev", "--rereadpt", disk["path"]], timeout=30)
+            command(["udevadm", "settle", "--timeout=30"], timeout=40)
+            command(["pvcreate", "--yes", disk["path"]], timeout=120)
+            command(["vgcreate", data["name"], disk["path"]], timeout=120)
+            pv_output = command(["pvs", "--noheadings", "-o", "pv_name,vg_name", disk["path"]]).split()
+            vg_output = command(["vgs", "--noheadings", "-o", "vg_name", data["name"]]).split()
+            if data["name"] not in pv_output or data["name"] not in vg_output:
+                raise Refused("O PV/VG foi criado, mas a validação final do grupo não corresponde ao plano.")
+        except Exception as exc:
+            audit("operation_partial", action="format_disk", plan_hash=digest, device=disk["path"], serial=disk["serial"])
+            raise Refused("A formatação falhou após iniciar. O disco pode estar parcialmente alterado; confira o estado antes de qualquer nova tentativa.") from exc
+        audit("operation_verified", action="format_disk", plan_hash=digest, device=disk["path"], serial=disk["serial"], vg=data["name"])
+        return {"ok": True, "message": "Disco formatado e grupo StorCore criado e verificado: " + data["name"] + ". Nenhum filesystem foi criado ou montado."}
     if plan["action"] == "raid_create":
         current = raid_status()
         if not current.get("available") or len(current["virtual_drives"]) != data["virtual_drive_count"]:
@@ -696,15 +814,16 @@ def main():
     try: request = json.load(sys.stdin)
     except Exception: raise Refused("Pedido JSON inválido.")
     action = request.get("action")
-    CURRENT_ACTION = action if isinstance(action, str) and action in {"status", "setup_master", "prepare_vg", "prepare_lun", "prepare_portal", "prepare_network", "prepare_tuning", "prepare_raid_action", "prepare_raid_create", "confirm_network", "execute"} else "unknown"
+    CURRENT_ACTION = action if isinstance(action, str) and action in {"status", "setup_master", "prepare_vg", "prepare_format_disk", "prepare_lun", "prepare_portal", "prepare_network", "prepare_tuning", "prepare_raid_action", "prepare_raid_create", "confirm_network", "execute"} else "unknown"
     if action == "status":
-        print(json.dumps({"master_configured": MASTER.exists(), "disks": devices(), "vg_disks": vg_disk_inventory(), "portals": iscsi_portals(),
+        print(json.dumps({"master_configured": MASTER.exists(), "disks": devices(), "vg_disks": vg_disk_inventory(), "format_disks": format_inventory(), "portals": iscsi_portals(),
                           "vgs": json.loads(command(["vgs", "--reportformat", "json", "--units", "g", "-o", "vg_name,vg_size,vg_free"])), "targets": iscsi_targets(),
                            "network_pending": (STATE / "network-backup.json").exists(), "raid": raid_status()}))
     elif action == "setup_master":
         result = create_master(str(request.get("password", "")), str(request.get("confirm", "")))
         print(json.dumps(result))
     elif action == "prepare_vg": print(json.dumps(prepare_vg(request)))
+    elif action == "prepare_format_disk": print(json.dumps(prepare_format_disk(request)))
     elif action == "prepare_lun": print(json.dumps(prepare_lun(request)))
     elif action == "prepare_portal": print(json.dumps(prepare_portal(request)))
     elif action == "prepare_network": print(json.dumps(prepare_network(request)))
