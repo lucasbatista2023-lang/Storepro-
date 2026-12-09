@@ -68,7 +68,7 @@
     "network_ip_configuration_with_timed_rollback": true,
     "kernel_tuning_allowlist": true,
     "inventory_read_only": true,
-    "guarded_empty_disk_to_vg": true,
+    "guarded_empty_disk_to_vg": false,
     "guarded_lvm_to_iscsi_lun": true,
     "master_password_setup": true,
     "raid_write": false,

@@ -12,5 +12,5 @@
 - O appliance é planejado como **iSCSI target** para VMware; não habilitar o serviço open-iscsi initiator como se fosse o target.
 - NFS está fora do escopo desta linha de desenvolvimento.
 - LIO/targetcli, LVM thin provisioning e UNMAP ainda exigem integração e validação ponta a ponta antes de uso em produção.
-- Nenhuma ação destrutiva de RAID, disco, PV/VG/LV, filesystem ou LUN pode ser exposta sem revisão de impacto, senha mestre por operação e confirmação explícita. Exclusão e alteração de objetos existentes continuam indisponíveis.
+- Inicialização PV/VG em disco está bloqueada. Criação de LUN novo segue revisão de impacto, senha mestre por operação e confirmação explícita. Exclusão e alteração de objetos existentes continuam indisponíveis.
 - Operações de RAID/PERC, exclusão, filesystem, cache, alterações de targets existentes e UNMAP continuam indisponíveis.

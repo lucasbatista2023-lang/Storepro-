@@ -134,7 +134,9 @@ def make_plan(action, details, data):
     token = secrets.token_urlsafe(32)
     atomic_json(PENDING / (token + ".json"), {"plan": plan, "hash": digest, "data": data}, 0o600)
     audit("plan_created", action=action, plan_hash=digest)
-    return {"token": token, "plan_hash": digest, "expires_in_seconds": 300, "confirmation": CONFIRMATIONS[action], "details": details}
+    confirmation = CONFIRMATIONS[action]
+    if action == "lun" and not data.get("chap_enabled", True): confirmation = "CRIAR LUN ISCSI SEM CHAP"
+    return {"token": token, "plan_hash": digest, "expires_in_seconds": 300, "confirmation": confirmation, "details": details}
 
 
 def iscsi_portals():
@@ -152,18 +154,12 @@ def iscsi_portals():
 
 
 def prepare_vg(req):
-    d = check_empty_disk(str(req.get("serial", "")))
-    name = "storcore_" + hashlib.sha256(d["serial"].encode()).hexdigest()[:10]
-    if re.search(r"\b" + re.escape(name) + r"\b", command(["vgs", "--noheadings", "-o", "vg_name"])):
-        raise Refused("Já existe um grupo StorCore com esse identificador.")
-    return make_plan("vg", {"Ação": "Inicializar disco vazio e criar grupo LVM", "Dispositivo": d["path"],
-                    "Modelo": d["model"], "Serial": d["serial"], "Capacidade (bytes)": d["size_bytes"], "Novo grupo": name,
-                    "Impacto": "Assinaturas de storage no disco serão substituídas. Confirme apenas o disco selecionado."},
-                    {"serial": d["serial"], "name": name})
+    raise Refused("A criação de PV/VG grava no disco e permanece bloqueada neste painel para proteger os dados. Nenhuma alteração foi feita.")
 
 
 def prepare_lun(req):
-    vg = str(req.get("vg", "")); size = req.get("size_gib"); iqn = str(req.get("iqn", "")); initiator = str(req.get("initiator", "")); portal = str(req.get("portal", "")); chap_user = str(req.get("chap_user", ""))
+    vg = str(req.get("vg", "")); size = req.get("size_gib"); iqn = str(req.get("iqn", "")); initiator = str(req.get("initiator", "")); portal = str(req.get("portal", "")); chap_user = str(req.get("chap_user", "")); chap_enabled = req.get("chap_enabled", True)
+    if not isinstance(chap_enabled, bool): raise Refused("Opção CHAP inválida.")
     if not re.fullmatch(r"storcore_[a-f0-9]{10}", vg): raise Refused("Selecione somente um VG gerenciado pelo StorCore.")
     vgs = json.loads(command(["vgs", "--reportformat", "json", "--units", "b", "--nosuffix", "-o", "vg_name,vg_free"]))
     found = [v for rep in vgs.get("report", []) for v in rep.get("vg", []) if v["vg_name"].strip() == vg]
@@ -173,17 +169,17 @@ def prepare_lun(req):
     if size * 1024**3 > free - 1024**3: raise Refused("Tamanho excede espaço livre, preservando reserva mínima de 1 GiB.")
     if not re.fullmatch(r"iqn\.[0-9]{4}-[0-9]{2}\.[A-Za-z0-9.-]+:[A-Za-z0-9._:-]+", iqn): raise Refused("IQN do target inválido.")
     if not re.fullmatch(r"iqn\.[0-9]{4}-[0-9]{2}\.[A-Za-z0-9.-]+:[A-Za-z0-9._:-]+", initiator): raise Refused("IQN do iniciador inválido.")
-    if not re.fullmatch(r"[A-Za-z0-9_.-]{1,32}", chap_user): raise Refused("Usuário CHAP inválido.")
+    if chap_enabled and not re.fullmatch(r"[A-Za-z0-9_.-]{1,32}", chap_user): raise Refused("Usuário CHAP inválido.")
     existing = command(["targetcli", "ls"])
     if iqn in existing: raise Refused("IQN já existe. Alterações de targets existentes estão bloqueadas.")
     portals = iscsi_portals()
     if portal not in [p["address"] for p in portals]: raise Refused("Portal deve usar endereço IPv4 ativo em interface sem rota default (rede iSCSI dedicada).")
     return make_plan("lun", {"Ação": "Criar volume lógico, target iSCSI e ACL restrita", "VG": vg,
                     "Tamanho (GiB)": size, "IQN target": iqn, "IQN iniciador autorizado": initiator,
-                    "Portal dedicado:3260": portal, "CHAP": "obrigatório",
+                    "Portal dedicado:3260": portal, "Autenticação CHAP": "ativada" if chap_enabled else "desativada",
                     "Interrupção": "Nenhum target existente será alterado; o serviço iSCSI será habilitado após a configuração.",
-                    "Impacto": "O novo LUN ficará disponível pela interface iSCSI selecionada; confirme VLAN/rede isolada."},
-                    {"vg": vg, "size_gib": size, "iqn": iqn, "initiator": initiator, "portal": portal, "chap_user": chap_user})
+                    "Impacto": "O novo LUN ficará disponível pela interface iSCSI selecionada; confirme VLAN/rede isolada." if chap_enabled else "Sem CHAP, o tráfego não terá credenciais. O acesso continua restrito ao IQN exato informado; use somente VLAN iSCSI isolada."},
+                    {"vg": vg, "size_gib": size, "iqn": iqn, "initiator": initiator, "portal": portal, "chap_user": chap_user, "chap_enabled": chap_enabled})
 
 
 def prepare_network(req):
@@ -260,10 +256,12 @@ def execute(req):
     if not path.exists(): raise Refused("Plano já usado, inválido ou expirado.")
     saved = read_json(path)
     plan = saved["plan"]
+    if plan.get("action") == "vg": raise Refused("Criação de PV/VG está bloqueada neste painel. Nenhuma alteração foi feita.")
     if int(time.time()) > plan["expires"]: path.unlink(missing_ok=True); raise Refused("Plano expirado; gere novo plano.")
     digest = hashlib.sha256(json.dumps(plan, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     if not hmac.compare_digest(digest, saved["hash"]) or req.get("plan_hash") != digest: raise Refused("Plano alterado; gere novamente.")
-    if req.get("confirmation") != CONFIRMATIONS[plan["action"]]: raise Refused("Confirmação explícita não corresponde ao plano.")
+    confirmation = "CRIAR LUN ISCSI SEM CHAP" if plan["action"] == "lun" and not saved["data"].get("chap_enabled", True) else CONFIRMATIONS[plan["action"]]
+    if req.get("confirmation") != confirmation: raise Refused("Confirmação explícita não corresponde ao plano.")
     password = req.get("master_password", "")
     master_verify(password)
     # Consume before any mutation; authorization can never be replayed.
@@ -284,7 +282,8 @@ def execute(req):
         return {"ok": True, "message": "Grupo LVM criado e verificado: " + data["name"]}
     if plan["action"] == "lun":
         chap_password = req.get("chap_password", "")
-        if len(chap_password) < 16 or len(chap_password) > 64 or not re.fullmatch(r"[A-Za-z0-9_.:-]+", chap_password): raise Refused("Senha CHAP deve ter 16–64 caracteres alfanuméricos seguros.")
+        if data.get("chap_enabled", True) and (len(chap_password) < 16 or len(chap_password) > 64 or not re.fullmatch(r"[A-Za-z0-9_.:-]+", chap_password)):
+            raise Refused("Senha CHAP deve ter 16–64 caracteres seguros.")
         if not any(x["vg_name"].strip() == data["vg"] for rep in json.loads(command(["vgs", "--reportformat", "json", "-o", "vg_name"])).get("report", []) for x in rep.get("vg", [])): raise Refused("VG não existe mais.")
         lv = "lun_" + hashlib.sha256((data["iqn"] + data["initiator"]).encode()).hexdigest()[:10]
         command(["lvcreate", "--yes", "--size", str(data["size_gib"]) + "G", "--name", lv, data["vg"]], timeout=300)
@@ -292,7 +291,7 @@ def execute(req):
         # avoiding command history, arguments, and shell traces for the secret.
         script = ("/backstores/block create " + lv + " /dev/" + data["vg"] + "/" + lv + "\n"
                   "/iscsi create " + data["iqn"] + "\n"
-                  "/iscsi/" + data["iqn"] + "/tpg1 set attribute authentication=1 generate_node_acls=0 demo_mode_write_protect=1\n"
+                  "/iscsi/" + data["iqn"] + "/tpg1 set attribute authentication=" + ("1" if data.get("chap_enabled", True) else "0") + " generate_node_acls=0 demo_mode_write_protect=1\n"
                   "/iscsi/" + data["iqn"] + "/tpg1/portals delete 0.0.0.0 3260\n"
                   "/iscsi/" + data["iqn"] + "/tpg1/portals delete ::0 3260\n"
                   "/iscsi/" + data["iqn"] + "/tpg1/portals delete :: 3260\n"
@@ -308,8 +307,9 @@ def execute(req):
             target = Target(iscsi, wwn=data["iqn"])
             tpg = TPG(target, tag=1)
             acl = NodeACL(tpg, data["initiator"])
-            acl.chap_userid = data["chap_user"]
-            acl.chap_password = chap_password
+            if data.get("chap_enabled", True):
+                acl.chap_userid = data["chap_user"]
+                acl.chap_password = chap_password
             RTSRoot().save_to_file()
             if not any(os.path.isfile(p) for p in ("/etc/target/saveconfig.json", "/etc/rtslib-fb-target/saveconfig.json")):
                 raise Refused("Configuração persistente iSCSI não foi gravada.")
@@ -326,7 +326,7 @@ def execute(req):
             audit("operation_partial", action="lun", plan_hash=digest, iqn=data["iqn"], lv=lv)
             raise
         audit("operation_verified", action="lun", plan_hash=digest, iqn=data["iqn"], lv=lv)
-        return {"ok": True, "message": "Target e LUN criados; portal, ACL e serviço verificados."}
+        return {"ok": True, "message": "Target e LUN criados; portal, ACL e serviço verificados." if data.get("chap_enabled", True) else "Target e LUN criados com ACL exata do iniciador. CHAP está desativado; mantenha a rede iSCSI isolada."}
     if plan["action"] == "tuning":
         path=Path("/etc/sysctl.d/90-storcore-tuning.conf"); backup=STATE/"tuning-backup.json"
         atomic_json(backup,{"exists":path.exists(),"content":path.read_text() if path.exists() else ""})

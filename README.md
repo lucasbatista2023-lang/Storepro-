@@ -123,7 +123,7 @@ O repositório contém o construtor e os arquivos de configuração. A ISO final
 |---|---|
 | Builder de ISO | Protótipo; precisa de teste com ISO oficial 24.04 atual |
 | Ubuntu Server Minimal | Configurado no Autoinstall |
-| Painel StorCore | Conta local própria, inventário, rede e status de serviços; plano com confirmação para volume/LUN, endereços e tuning permitido |
+| Painel StorCore | Conta local própria, inventário, rede e status; configuração protegida de LUN, endereços e tuning permitido. Inicialização PV/VG permanece bloqueada |
 | Inventário read-only | Parcial |
 | Backup de configuração | Scripts existentes; validar em instalação limpa |
 | Backup diário / 10 dias | Timer e script presentes; configuração de senha/Drive é manual |
@@ -131,7 +131,7 @@ O repositório contém o construtor e os arquivos de configuração. A ISO final
 | PERC H700 | Inventário somente se ferramenta compatível estiver instalada; integração completa pendente |
 | RAID write / OCE | Não implementado |
 | LVM Thin | Pacotes preparados; criação/gestão de pools não implementada |
-| iSCSI target | Criação protegida com CHAP, ACL de IQN exato e portal em interface sem rota default; requer validação operacional antes de produção |
+| iSCSI target | Criação protegida com ACL de IQN exato e portal em interface sem rota default; CHAP opcional com confirmação explícita. Requer validação operacional antes de produção |
 | MPIO VMware | Planejado; requer configuração e teste com ESXi e switches |
 | UNMAP / VAAI Delete | Não habilitado; requer validação ponta a ponta |
 | Tuning de kernel | Planejado |
