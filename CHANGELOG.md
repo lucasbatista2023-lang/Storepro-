@@ -6,6 +6,14 @@
 - Build da ISO é iniciado também ao publicar na branch main.
 - Workflow verifica checksum e estrutura de boot antes de enviar o artefato.
 
+## Em desenvolvimento — 2026-12-09
+
+- MegaCLI oficial para a PERC H700/MegaRAID SAS 2108, com dependências legadas isoladas em `/opt`.
+- Nova tela RAID consulta controladora, bateria, discos virtuais e estado dos discos físicos.
+- Novo disco virtual pode ser criado somente com discos `Unconfigured Good`, WWN validado, plano de revisão, senha mestre e confirmação de uso único.
+- Localizador de LED e silêncio do alarme usam a mesma revisão protegida.
+- Exclusão e alteração de arrays existentes, rebuild manual, foreign config e firmware continuam indisponíveis no painel.
+
 ## 1.8.0-dev — 2026-11-24
 
 - Reorganização inicial para repositório GitHub.

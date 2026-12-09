@@ -20,7 +20,9 @@ MASTER = ETC / "master-password.json"
 AUDIT = Path("/var/log/r510-storage/operations.jsonl")
 LOCK = STATE / "lock"
 TARGETCLI_HOME = Path("/var/lib/r510-storage/targetcli")
-CONFIRMATIONS = {"vg": "CONFIRMO INICIALIZACAO DO DISCO SELECIONADO", "lun": "CONFIRMO LUN NA REDE ISCSI ISOLADA", "portal": "ADICIONAR PORTAL ISCSI EM INTERFACE DEDICADA", "network": "APLICAR REDE", "tuning": "APLICAR TUNING"}
+CONFIRMATIONS = {"vg": "CONFIRMO INICIALIZACAO DO DISCO SELECIONADO", "lun": "CONFIRMO LUN NA REDE ISCSI ISOLADA", "portal": "ADICIONAR PORTAL ISCSI EM INTERFACE DEDICADA", "network": "APLICAR REDE", "tuning": "APLICAR TUNING", "raid_action": "CONFIRMO ACAO NA PERC", "raid_create": "CONFIRMO CRIACAO RAID"}
+MEGACLI = Path("/opt/MegaRAID/MegaCli/MegaCli64")
+MEGACLI_LIB = "/opt/MegaRAID/MegaCli/compat:/opt/MegaRAID/MegaCli"
 CURRENT_ACTION = "unknown"
 
 
@@ -151,6 +153,7 @@ def make_plan(action, details, data):
     atomic_json(PENDING / (token + ".json"), {"plan": plan, "hash": digest, "data": data}, 0o600)
     audit("plan_created", action=action, plan_hash=digest)
     confirmation = CONFIRMATIONS[action]
+    if action in {"raid_action", "raid_create"}: confirmation = data["confirmation"]
     if action == "lun":
         if not data.get("initiator") and not data.get("chap_enabled", True): confirmation = "CRIAR LUN ABERTO SEM CHAP"
         elif not data.get("initiator"): confirmation = "CRIAR LUN SEM ACL IQN"
@@ -183,6 +186,137 @@ def iscsi_targets():
                 portals.add(portal.name[:-len(":3260")])
         targets.append({"iqn": target.name, "portals": sorted(portals)})
     return targets
+
+
+def megacli(args, timeout=30):
+    if not MEGACLI.is_file(): raise Refused("Ferramenta MegaCLI não está instalada.")
+    env = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C", "LD_LIBRARY_PATH": MEGACLI_LIB}
+    try:
+        result = subprocess.run([str(MEGACLI), *args], text=True, capture_output=True, timeout=timeout, check=False, env=env)
+    except subprocess.TimeoutExpired:
+        raise Refused("A consulta da PERC excedeu o tempo limite.")
+    output = (result.stdout or "") + (result.stderr or "")
+    if result.returncode != 0 or not re.search(r"Exit Code:\s*0x00\b", output, re.I):
+        raise Refused("MegaCLI não confirmou a resposta da PERC. Nenhuma alteração foi solicitada.")
+    return output
+
+
+def _cli_value(block, key):
+    match = re.search(r"^\s*" + re.escape(key) + r"\s*:\s*(.*?)\s*$", block, re.M | re.I)
+    return match.group(1) if match else ""
+
+
+def raid_status():
+    if not MEGACLI.is_file(): return {"available": False, "message": "MegaCLI não está instalada."}
+    try:
+        controller = megacli(["-AdpAllInfo", "-a0"])
+        logical = megacli(["-LDInfo", "-Lall", "-a0"])
+        physical = megacli(["-PDList", "-a0"])
+        try: battery = megacli(["-AdpBbuCmd", "-GetBbuStatus", "-a0"])
+        except Refused: battery = ""
+        virtual_drives = []
+        for block in re.split(r"(?=^Virtual Drive:\s*)", logical, flags=re.M):
+            match = re.search(r"^Virtual Drive:\s*(\d+)", block, re.M)
+            if not match: continue
+            virtual_drives.append({"id": int(match.group(1)), "name": _cli_value(block, "Name"),
+                "raid_level": _cli_value(block, "RAID Level"), "size": _cli_value(block, "Size"),
+                "state": _cli_value(block, "State"), "drive_count": _cli_value(block, "Number Of Drives"),
+                "cache": _cli_value(block, "Current Cache Policy")})
+        physical_drives = []
+        for block in re.split(r"(?=^Enclosure Device ID:\s*)", physical, flags=re.M):
+            enclosure = _cli_value(block, "Enclosure Device ID")
+            slot = _cli_value(block, "Slot Number")
+            if not enclosure.isdigit() or not slot.isdigit(): continue
+            inquiry = _cli_value(block, "Inquiry Data").split()
+            physical_drives.append({"enclosure": int(enclosure), "slot": int(slot),
+                "state": _cli_value(block, "Firmware state"),
+                "model": " ".join(inquiry[:2]) if inquiry else "",
+                "serial": inquiry[-1] if len(inquiry) > 2 else "",
+                "wwn": _cli_value(block, "WWN"), "raw_size": _cli_value(block, "Raw Size"),
+                "media_errors": _cli_value(block, "Media Error Count"),
+                "other_errors": _cli_value(block, "Other Error Count"),
+                "predictive_failures": _cli_value(block, "Predictive Failure Count"),
+                "foreign_state": _cli_value(block, "Foreign State"),
+                "temperature": _cli_value(block, "Drive Temperature"),
+                "smart_alert": _cli_value(block, "Drive has flagged a S.M.A.R.T alert")})
+        return {"available": True, "controller": {"model": _cli_value(controller, "Product Name"),
+                "firmware": _cli_value(controller, "FW Package Build"), "battery": _cli_value(battery, "Battery State"),
+                "cache": _cli_value(controller, "Current Cache Policy")},
+                "virtual_drives": virtual_drives, "physical_drives": physical_drives,
+                "message": "Inventário consultado. Novos arrays usam somente discos Unconfigured Good e exigem revisão; arrays existentes não são alterados por esta tela."}
+    except Refused as exc:
+        return {"available": False, "message": str(exc)}
+
+
+def prepare_raid_action(req):
+    action = str(req.get("raid_action", ""))
+    if action not in {"locate_start", "locate_stop", "silence_alarm"}:
+        raise Refused("Ação da PERC não permitida.")
+    data = {"raid_action": action}
+    if action != "silence_alarm":
+        enclosure, slot = req.get("enclosure"), req.get("slot")
+        if not isinstance(enclosure, int) or not isinstance(slot, int) or not 0 <= enclosure <= 255 or not 0 <= slot <= 255:
+            raise Refused("Identificação do disco inválida.")
+        state = raid_status()
+        if not state.get("available") or not any(d["enclosure"] == enclosure and d["slot"] == slot for d in state["physical_drives"]):
+            raise Refused("Disco não encontrado na PERC. Atualize o inventário; nada foi alterado.")
+        data.update({"enclosure": enclosure, "slot": slot})
+        phrase = ("LOCALIZAR DISCO " if action == "locate_start" else "PARAR LOCALIZADOR ") + f"{enclosure}:{slot}"
+        label = "Iniciar LED localizador do disco" if action == "locate_start" else "Parar LED localizador do disco"
+        impact = "Acende/apaga somente o LED de identificação do slot; não altera RAID, discos ou dados."
+    else:
+        phrase, label = "SILENCIAR ALARME DA PERC", "Silenciar alarme sonoro da controladora"
+        impact = "Silencia o aviso sonoro atual. Não altera arrays, discos, cache, dados ou o estado do alerta."
+    data["confirmation"] = phrase
+    return make_plan("raid_action", {"Ação": label,
+        "Disco": f"Enclosure {data['enclosure']} · slot {data['slot']}" if action != "silence_alarm" else "Não se aplica",
+        "Impacto": impact, "Proteção": "Esta ação não cria, exclui ou reconfigura arrays nem altera dados."}, data)
+
+
+def prepare_raid_create(req):
+    level = str(req.get("raid_level", ""))
+    minimum = {"0": 1, "1": 2, "5": 3, "6": 4, "10": 4}
+    if level not in minimum: raise Refused("Selecione RAID 0, 1, 5, 6 ou 10.")
+    selected = req.get("disks")
+    if not isinstance(selected, list) or not selected or len(selected) > 32:
+        raise Refused("Selecione de 1 a 32 discos Unconfigured Good.")
+    if len(selected) < minimum[level] or (level == "10" and len(selected) % 2):
+        raise Refused("Quantidade de discos incompatível com o nível RAID selecionado.")
+    if any(not isinstance(item, dict) for item in selected): raise Refused("Identificação de disco inválida.")
+    for item in selected:
+        if type(item.get("enclosure")) is not int or type(item.get("slot")) is not int or not 0 <= item["enclosure"] <= 255 or not 0 <= item["slot"] <= 255:
+            raise Refused("Identificação de disco inválida.")
+    keys = [(item.get("enclosure"), item.get("slot")) for item in selected]
+    if len(set(keys)) != len(selected): raise Refused("Há discos repetidos na seleção.")
+    state = raid_status()
+    if not state.get("available"): raise Refused("Inventário PERC indisponível; não é possível validar os discos.")
+    live = {(d["enclosure"], d["slot"]): d for d in state["physical_drives"]}
+    drives = []
+    for item in selected:
+        enclosure, slot = item.get("enclosure"), item.get("slot")
+        if not isinstance(enclosure, int) or not isinstance(slot, int): raise Refused("Identificação de disco inválida.")
+        drive = live.get((enclosure, slot))
+        if not drive or not drive["state"].lower().startswith("unconfigured(good)"):
+            raise Refused("Use somente discos atualmente marcados como Unconfigured Good.")
+        if not re.fullmatch(r"[A-Fa-f0-9]{16,64}", drive.get("wwn", "")):
+            raise Refused("A controladora não forneceu um WWN válido para o disco selecionado.")
+        if item.get("wwn") != drive.get("wwn") or drive.get("foreign_state", "None").lower() not in ("", "none"):
+            raise Refused("Identidade do disco mudou ou há metadados estrangeiros; operação bloqueada.")
+        if any(drive.get(k) != "0" for k in ("media_errors", "other_errors", "predictive_failures")) or drive.get("smart_alert", "").lower() != "no":
+            raise Refused("Disco com alerta ou contador de erro; operação bloqueada.")
+        drives.append({k: drive.get(k, "") for k in ("enclosure", "slot", "wwn", "model", "serial", "raw_size", "state")})
+    if len({d["wwn"] for d in drives}) != len(drives): raise Refused("WWN repetido entre discos; operação bloqueada.")
+    phrase = f"CRIAR RAID {level} COM {len(drives)} {'DISCO' if len(drives) == 1 else 'DISCOS'}"
+    details = {"Ação": "Criar novo disco virtual na PERC", "Controladora": state["controller"].get("model", "PERC"),
+        "Nível RAID": level, "Discos selecionados": drives, "Discos virtuais atuais": len(state["virtual_drives"]),
+        "Confirmação necessária": phrase,
+        "Perda de dados": "A PERC vai consumir os discos selecionados. Qualquer conteúdo anterior neles poderá ser apagado; confira slot, modelo, serial/WWN e estado antes de continuar.",
+        "Interrupção": "O novo disco virtual será apresentado pelo controlador. O Linux pode exigir nova leitura do barramento; arrays e sessões iSCSI atuais não serão reiniciados.",
+        "Desempenho": "A PERC pode iniciar Background Initialization no novo volume; a atividade pode reduzir a taxa de I/O enquanto estiver em andamento.",
+        "Após criar": "O StorCore não particionará, formatará, criará PV/VG, montará ou apresentará o novo disco automaticamente.",
+        "Limite": "Somente discos Unconfigured Good. Sem adicionar ou remover discos de arrays existentes, excluir arrays ou limpar configuração estrangeira."}
+    return make_plan("raid_create", details, {"raid_level": level, "drives": drives,
+        "virtual_drive_count": len(state["virtual_drives"]), "confirmation": phrase})
 
 
 def prepare_vg(req):
@@ -314,6 +448,7 @@ def execute(req):
     digest = hashlib.sha256(json.dumps(plan, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     if not hmac.compare_digest(digest, saved["hash"]) or req.get("plan_hash") != digest: raise Refused("Plano alterado; gere novamente.")
     confirmation = CONFIRMATIONS[plan["action"]]
+    if plan["action"] in {"raid_action", "raid_create"}: confirmation = saved["data"].get("confirmation", "")
     if plan["action"] == "lun":
         if not saved["data"].get("initiator") and not saved["data"].get("chap_enabled", True): confirmation = "CRIAR LUN ABERTO SEM CHAP"
         elif not saved["data"].get("initiator"): confirmation = "CRIAR LUN SEM ACL IQN"
@@ -325,6 +460,47 @@ def execute(req):
     path.unlink()
     audit("operation_authorized", action=plan["action"], plan_hash=digest)
     data = saved["data"]
+    if plan["action"] == "raid_create":
+        current = raid_status()
+        if not current.get("available") or len(current["virtual_drives"]) != data["virtual_drive_count"]:
+            raise Refused("O inventário RAID mudou desde a revisão. Gere um novo plano; nenhum comando foi executado.")
+        live = {(d["enclosure"], d["slot"]): d for d in current["physical_drives"]}
+        for expected in data["drives"]:
+            actual = live.get((expected["enclosure"], expected["slot"]))
+            if (not actual or not actual["state"].lower().startswith("unconfigured(good)")
+                    or actual.get("wwn") != expected.get("wwn")
+                    or actual.get("foreign_state", "None").lower() not in ("", "none")
+                    or any(actual.get(k) != "0" for k in ("media_errors", "other_errors", "predictive_failures"))
+                    or actual.get("smart_alert", "").lower() != "no"):
+                raise Refused("Um dos discos selecionados mudou de identidade ou estado. Nenhum comando foi executado.")
+        identifiers = "[" + ",".join(f"{d['enclosure']}:{d['slot']}" for d in data["drives"]) + "]"
+        try:
+            megacli(["-CfgLdAdd", "-r" + data["raid_level"], identifiers, "-a0"], timeout=180)
+            verified = raid_status()
+            if not verified.get("available") or len(verified["virtual_drives"]) != data["virtual_drive_count"] + 1:
+                raise Refused("A PERC aceitou o comando, mas a verificação do novo disco virtual falhou. Verifique a tela da PERC antes de repetir.")
+        except Exception:
+            audit("operation_partial", action="raid_create", plan_hash=digest,
+                  raid_level=data["raid_level"], disks=[(d["enclosure"], d["slot"]) for d in data["drives"]])
+            raise
+        audit("operation_verified", action="raid_create", plan_hash=digest,
+              raid_level=data["raid_level"], disks=[(d["enclosure"], d["slot"]) for d in data["drives"]])
+        return {"ok": True, "message": "Novo disco virtual RAID criado e verificado. O Linux pode exigir uma nova leitura do barramento; o StorCore não inicializou nem montou o volume."}
+    if plan["action"] == "raid_action":
+        action = data["raid_action"]
+        if action in {"locate_start", "locate_stop"}:
+            current = raid_status()
+            if not current.get("available") or not any(d["enclosure"] == data["enclosure"] and d["slot"] == data["slot"] for d in current["physical_drives"]):
+                raise Refused("Disco não está mais presente na PERC; nenhuma ação foi executada.")
+            verb = "-start" if action == "locate_start" else "-stop"
+            megacli(["-PdLocate", verb, "-PhysDrv", f"[{data['enclosure']}:{data['slot']}]", "-a0"])
+        elif action == "silence_alarm":
+            megacli(["-AdpSetProp", "AlarmSilence", "-a0"])
+        else:
+            raise Refused("Ação da PERC não permitida.")
+        audit("operation_verified", action="raid_" + action, plan_hash=digest,
+              enclosure=data.get("enclosure"), slot=data.get("slot"))
+        return {"ok": True, "message": "Ação da PERC executada e confirmada. Nenhuma configuração RAID ou dado foi alterado."}
     if plan["action"] == "vg":
         d = check_empty_disk(data["serial"])
         if d["path"] != plan["details"]["Dispositivo"]: raise Refused("Identidade do disco mudou desde a revisão.")
@@ -468,11 +644,11 @@ def main():
     try: request = json.load(sys.stdin)
     except Exception: raise Refused("Pedido JSON inválido.")
     action = request.get("action")
-    CURRENT_ACTION = action if isinstance(action, str) and action in {"status", "setup_master", "prepare_vg", "prepare_lun", "prepare_portal", "prepare_network", "prepare_tuning", "confirm_network", "execute"} else "unknown"
+    CURRENT_ACTION = action if isinstance(action, str) and action in {"status", "setup_master", "prepare_vg", "prepare_lun", "prepare_portal", "prepare_network", "prepare_tuning", "prepare_raid_action", "prepare_raid_create", "confirm_network", "execute"} else "unknown"
     if action == "status":
         print(json.dumps({"master_configured": MASTER.exists(), "disks": devices(), "portals": iscsi_portals(),
                           "vgs": json.loads(command(["vgs", "--reportformat", "json", "--units", "g", "-o", "vg_name,vg_size,vg_free"])), "targets": iscsi_targets(),
-                          "network_pending": (STATE / "network-backup.json").exists()}))
+                           "network_pending": (STATE / "network-backup.json").exists(), "raid": raid_status()}))
     elif action == "setup_master":
         result = create_master(str(request.get("password", "")), str(request.get("confirm", "")))
         print(json.dumps(result))
@@ -481,6 +657,8 @@ def main():
     elif action == "prepare_portal": print(json.dumps(prepare_portal(request)))
     elif action == "prepare_network": print(json.dumps(prepare_network(request)))
     elif action == "prepare_tuning": print(json.dumps(prepare_tuning(request)))
+    elif action == "prepare_raid_action": print(json.dumps(prepare_raid_action(request)))
+    elif action == "prepare_raid_create": print(json.dumps(prepare_raid_create(request)))
     elif action == "confirm_network":
         if not (STATE/"network-backup.json").exists(): raise Refused("Não há alteração de rede aguardando confirmação.")
         command(["systemctl","stop","storcore-net-rollback.timer"],timeout=20); (STATE/"network-backup.json").unlink(missing_ok=True)

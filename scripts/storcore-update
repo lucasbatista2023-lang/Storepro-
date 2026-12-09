@@ -100,7 +100,7 @@ make_backup() {
   [[ ! -f /etc/r510-storage/profile.json ]] || paths+=(etc/r510-storage/profile.json)
   [[ ! -f /etc/r510-storage/version ]] || paths+=(etc/r510-storage/version)
   local f
-  for f in r510-export-config r510-stage-restore r510-upload-gdrive r510-daily-backup storcore-update r510-update; do
+  for f in r510-export-config r510-stage-restore r510-upload-gdrive r510-daily-backup storcore-install-perc-cli storcore-update r510-update; do
     [[ ! -e "/usr/local/sbin/$f" ]] || paths+=("usr/local/sbin/$f")
   done
   for f in r510-daily-backup.service r510-daily-backup.timer; do
@@ -150,6 +150,7 @@ install_release() {
       stage-restore.sh) target=r510-stage-restore ;;
       upload-gdrive.sh) target=r510-upload-gdrive ;;
       daily-backup.sh) target=r510-daily-backup ;;
+      install-perc-cli.sh) target=storcore-install-perc-cli ;;
       update.sh) target=storcore-update ;;
       *) die "Script sem mapeamento de instalação: $(basename "$source")" ;;
     esac

@@ -24,7 +24,7 @@ chmod 0700 /var/lib/storcore-web
 printf '%s\n' '1.8.3-dev-buildfix' > /etc/r510-storage/version
 install -m 0640 "$PAYLOAD_ROOT/profile.json" /etc/r510-storage/profile.json
 install -d -m 0750 /usr/local/sbin
-for pair in 'export-config.sh:r510-export-config' 'stage-restore.sh:r510-stage-restore' 'upload-gdrive.sh:r510-upload-gdrive' 'update.sh:storcore-update' 'daily-backup.sh:r510-daily-backup'; do
+for pair in 'export-config.sh:r510-export-config' 'stage-restore.sh:r510-stage-restore' 'upload-gdrive.sh:r510-upload-gdrive' 'update.sh:storcore-update' 'daily-backup.sh:r510-daily-backup' 'install-perc-cli.sh:storcore-install-perc-cli'; do
   src=${pair%%:*}; dst=${pair#*:}; install -m 0750 "$PAYLOAD_ROOT/scripts/$src" "/usr/local/sbin/$dst"
 done
 ln -sfn storcore-update /usr/local/sbin/r510-update
