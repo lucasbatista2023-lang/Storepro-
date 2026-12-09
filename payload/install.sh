@@ -102,7 +102,7 @@ if systemctl is-active --quiet cockpit.socket; then
   systemctl disable --now cockpit.socket
 fi
 systemctl stop cockpit.service 2>/dev/null || true
-if ! systemctl enable --now nginx; then
+if ! systemctl enable nginx || ! systemctl restart nginx; then
   systemctl stop nginx 2>/dev/null || true
   systemctl enable --now cockpit.socket 2>/dev/null || true
   echo "Falha ao ativar nginx; Cockpit foi reativado como rollback. Veja $LOG" >&2
