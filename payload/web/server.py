@@ -42,6 +42,36 @@ def invoke_helper(data):
         raise ValueError('A operação foi recusada pelo helper de storage.')
     return result
 
+def read_system_metrics():
+    cpu = Path('/proc/stat').read_text().splitlines()[0].split()[1:]
+    cpu_values = [int(value) for value in cpu[:8]]
+    mem = {}
+    for line in Path('/proc/meminfo').read_text().splitlines():
+        key, _, value = line.partition(':')
+        if key in ('MemTotal', 'MemAvailable'):
+            mem[key] = int(value.strip().split()[0]) * 1024
+    disks = {}
+    for line in Path('/proc/diskstats').read_text().splitlines():
+        fields = line.split()
+        name = fields[2]
+        sys_block = Path('/sys/block') / name
+        if (not sys_block.exists() or (sys_block / 'partition').exists()
+                or name.startswith(('loop', 'ram', 'dm-', 'md')) or len(fields) < 14):
+            continue
+        disks[name] = {'read_bytes': int(fields[5]) * 512, 'write_bytes': int(fields[9]) * 512}
+    network = {}
+    for line in Path('/proc/net/dev').read_text().splitlines()[2:]:
+        iface, separator, counters = line.partition(':')
+        iface = iface.strip()
+        values = counters.split()
+        device = Path('/sys/class/net') / iface / 'device'
+        if not separator or iface == 'lo' or not device.exists() or len(values) < 16:
+            continue
+        network[iface] = {'rx_bytes': int(values[0]), 'tx_bytes': int(values[8])}
+    return {'time': time.time(), 'cpu': {'total': sum(cpu_values), 'idle': cpu_values[3] + cpu_values[4]},
+            'memory': {'total_bytes': mem.get('MemTotal', 0), 'available_bytes': mem.get('MemAvailable', 0)},
+            'disks': disks, 'network': network}
+
 class Handler(BaseHTTPRequestHandler):
     server_version = 'StorCoreWeb/1.0'
     def log_message(self, fmt, *args):
@@ -100,6 +130,12 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if not session:
                 self.send_json(401, {'error': 'Sessão encerrada. Entre novamente.'})
+                return
+            if path == '/api/metrics':
+                try:
+                    self.send_json(200, read_system_metrics())
+                except Exception:
+                    self.send_json(503, {'error': 'Métricas temporariamente indisponíveis.'})
                 return
             if path == '/api/status':
                 try:
