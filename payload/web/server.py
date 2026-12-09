@@ -4,6 +4,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import subprocess
 import time
@@ -108,8 +109,21 @@ class Handler(BaseHTTPRequestHandler):
                     net = subprocess.run(['/usr/sbin/ip', '-br', 'addr'], capture_output=True, text=True, timeout=10, check=True).stdout
                     services = {}
                     for service in ('storcore-web.service', 'r510-daily-backup.timer', 'rtslib-fb-targetctl.service'):
-                        p = subprocess.run(['/usr/bin/systemctl', 'is-active', service], capture_output=True, text=True, timeout=5)
-                        services[service] = p.stdout.strip() or 'inactive'
+                        if service == 'rtslib-fb-targetctl.service':
+                            tree = subprocess.run(['/usr/bin/targetcli', 'ls'], capture_output=True, text=True, timeout=5)
+                            listeners = subprocess.run(['/usr/bin/ss', '-H', '-ltn'], capture_output=True, text=True, timeout=5)
+                            iscsi_tree = tree.stdout.split('iscsi', 1)
+                            target_loaded = tree.returncode == 0 and len(iscsi_tree) == 2 and bool(re.search(r'\bTargets:\s*[1-9]\d*\b', iscsi_tree[1].splitlines()[0]))
+                            port_listening = listeners.returncode == 0 and ':3260' in listeners.stdout
+                            if target_loaded and port_listening:
+                                services[service] = 'active'
+                            elif port_listening:
+                                services[service] = 'partial'
+                            else:
+                                services[service] = 'inactive'
+                        else:
+                            p = subprocess.run(['/usr/bin/systemctl', 'is-active', service], capture_output=True, text=True, timeout=5)
+                            services[service] = p.stdout.strip() or 'inactive'
                     tuning = {}
                     for key in ('vm.swappiness','vm.dirty_ratio','vm.dirty_background_ratio','net.core.rmem_max','net.core.wmem_max','net.ipv4.tcp_rmem','net.ipv4.tcp_wmem','net.ipv4.tcp_congestion_control'):
                         p = subprocess.run(['/usr/sbin/sysctl','-n',key],capture_output=True,text=True,timeout=5)
