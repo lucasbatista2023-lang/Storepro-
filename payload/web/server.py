@@ -48,7 +48,7 @@ def read_system_metrics():
     mem = {}
     for line in Path('/proc/meminfo').read_text().splitlines():
         key, _, value = line.partition(':')
-        if key in ('MemTotal', 'MemAvailable'):
+        if key in ('MemTotal', 'MemAvailable', 'Cached', 'Buffers', 'SReclaimable', 'Shmem'):
             mem[key] = int(value.strip().split()[0]) * 1024
     disks = {}
     for line in Path('/proc/diskstats').read_text().splitlines():
@@ -58,7 +58,8 @@ def read_system_metrics():
         if (not sys_block.exists() or (sys_block / 'partition').exists()
                 or name.startswith(('loop', 'ram', 'dm-', 'md')) or len(fields) < 14):
             continue
-        disks[name] = {'read_bytes': int(fields[5]) * 512, 'write_bytes': int(fields[9]) * 512}
+        disks[name] = {'read_bytes': int(fields[5]) * 512, 'write_bytes': int(fields[9]) * 512,
+                       'io_ms': int(fields[12])}
     network = {}
     for line in Path('/proc/net/dev').read_text().splitlines()[2:]:
         iface, separator, counters = line.partition(':')
@@ -68,8 +69,9 @@ def read_system_metrics():
         if not separator or iface == 'lo' or not device.exists() or len(values) < 16:
             continue
         network[iface] = {'rx_bytes': int(values[0]), 'tx_bytes': int(values[8])}
+    page_cache = max(0, mem.get('Cached', 0) - mem.get('Shmem', 0)) + mem.get('Buffers', 0) + mem.get('SReclaimable', 0)
     return {'time': time.time(), 'cpu': {'total': sum(cpu_values), 'idle': cpu_values[3] + cpu_values[4]},
-            'memory': {'total_bytes': mem.get('MemTotal', 0), 'available_bytes': mem.get('MemAvailable', 0)},
+            'memory': {'total_bytes': mem.get('MemTotal', 0), 'available_bytes': mem.get('MemAvailable', 0), 'page_cache_bytes': page_cache},
             'disks': disks, 'network': network}
 
 class Handler(BaseHTTPRequestHandler):
