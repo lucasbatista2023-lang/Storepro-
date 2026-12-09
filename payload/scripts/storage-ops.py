@@ -179,7 +179,7 @@ def prepare_vg(req):
 def prepare_lun(req):
     vg = str(req.get("vg", "")); size = req.get("size_gib"); iqn = str(req.get("iqn", "")); initiator = str(req.get("initiator", "")); portal = str(req.get("portal", "")); chap_user = str(req.get("chap_user", "")); chap_enabled = req.get("chap_enabled", True)
     if not isinstance(chap_enabled, bool): raise Refused("Opção CHAP inválida.")
-    if not re.fullmatch(r"storcore_[a-f0-9]{10}", vg): raise Refused("Selecione somente um VG gerenciado pelo StorCore.")
+    if not re.fullmatch(r"storcore_[a-f0-9]{8,16}", vg): raise Refused("Selecione somente um VG gerenciado pelo StorCore.")
     vgs = json.loads(command(["vgs", "--reportformat", "json", "--units", "b", "--nosuffix", "-o", "vg_name,vg_free"]))
     found = [v for rep in vgs.get("report", []) for v in rep.get("vg", []) if v["vg_name"].strip() == vg]
     if len(found) != 1: raise Refused("VG StorCore não encontrado.")
