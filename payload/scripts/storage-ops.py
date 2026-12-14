@@ -366,7 +366,7 @@ def megacli(args, timeout=30):
         raise Refused("A consulta da PERC excedeu o tempo limite.")
     output = (result.stdout or "") + (result.stderr or "")
     if result.returncode != 0 or not re.search(r"Exit Code:\s*0x00\b", output, re.I):
-        raise Refused("MegaCLI não confirmou a resposta da PERC. Nenhuma alteração foi solicitada.")
+        raise Refused("A PERC não confirmou a resposta. Confira o inventário antes de tentar novamente; o StorCore não reenviará o comando automaticamente.")
     return output
 
 
@@ -476,8 +476,10 @@ def prepare_raid_create(req):
         drives.append({k: drive.get(k, "") for k in ("enclosure", "slot", "wwn", "model", "serial", "raw_size", "state")})
     if len({d["wwn"] for d in drives}) != len(drives): raise Refused("WWN repetido entre discos; operação bloqueada.")
     phrase = f"CRIAR RAID {level} COM {len(drives)} {'DISCO' if len(drives) == 1 else 'DISCOS'}"
+    spans = [drives[i:i + 2] for i in range(0, len(drives), 2)] if level == "10" else []
     details = {"Ação": "Criar novo disco virtual na PERC", "Controladora": state["controller"].get("model", "PERC"),
         "Nível RAID": level, "Discos selecionados": drives, "Discos virtuais atuais": len(state["virtual_drives"]),
+        "Pares espelhados (RAID10)": [[f"{d['enclosure']}:{d['slot']}" for d in span] for span in spans] if spans else "Não se aplica",
         "Confirmação necessária": phrase,
         "Perda de dados": "A PERC vai consumir os discos selecionados. Qualquer conteúdo anterior neles poderá ser apagado; confira slot, modelo, serial/WWN e estado antes de continuar.",
         "Interrupção": "O novo disco virtual será apresentado pelo controlador. O Linux pode exigir nova leitura do barramento; arrays e sessões iSCSI atuais não serão reiniciados.",
@@ -485,6 +487,7 @@ def prepare_raid_create(req):
         "Após criar": "O StorCore não particionará, formatará, criará PV/VG, montará ou apresentará o novo disco automaticamente.",
         "Limite": "Somente discos Unconfigured Good. Sem adicionar ou remover discos de arrays existentes, excluir arrays ou limpar configuração estrangeira."}
     return make_plan("raid_create", details, {"raid_level": level, "drives": drives,
+        "spans": [[{"enclosure": d["enclosure"], "slot": d["slot"]} for d in span] for span in spans],
         "virtual_drive_count": len(state["virtual_drives"]), "confirmation": phrase})
 
 
@@ -744,9 +747,18 @@ def execute(req):
                     or any(actual.get(k) != "0" for k in ("media_errors", "other_errors", "predictive_failures"))
                     or actual.get("smart_alert", "").lower() != "no"):
                 raise Refused("Um dos discos selecionados mudou de identidade ou estado. Nenhum comando foi executado.")
-        identifiers = "[" + ",".join(f"{d['enclosure']}:{d['slot']}" for d in data["drives"]) + "]"
+        if data["raid_level"] == "10":
+            spans = data.get("spans", [])
+            if len(spans) < 2 or any(len(span) != 2 for span in spans) or sum(len(span) for span in spans) != len(data["drives"]):
+                raise Refused("Plano RAID10 sem pares de espelho válidos. Gere uma nova análise; nenhum comando foi executado.")
+            raid_command = ["-CfgSpanAdd", "-r10"] + [
+                f"-Array{index}[" + ",".join(f"{drive['enclosure']}:{drive['slot']}" for drive in span) + "]"
+                for index, span in enumerate(spans)] + ["-a0"]
+        else:
+            identifiers = "[" + ",".join(f"{d['enclosure']}:{d['slot']}" for d in data["drives"]) + "]"
+            raid_command = ["-CfgLdAdd", "-r" + data["raid_level"], identifiers, "-a0"]
         try:
-            megacli(["-CfgLdAdd", "-r" + data["raid_level"], identifiers, "-a0"], timeout=180)
+            megacli(raid_command, timeout=180)
             verified = raid_status()
             if not verified.get("available") or len(verified["virtual_drives"]) != data["virtual_drive_count"] + 1:
                 raise Refused("A PERC aceitou o comando, mas a verificação do novo disco virtual falhou. Verifique a tela da PERC antes de repetir.")
