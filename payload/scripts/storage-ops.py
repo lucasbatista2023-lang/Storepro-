@@ -589,13 +589,13 @@ def prepare_portal(req):
     if not target: raise Refused("Target iSCSI não encontrado no kernel.")
     if not (Path("/sys/kernel/config/target/iscsi") / iqn / "tpgt_1").is_dir(): raise Refused("Target não possui o grupo de portais esperado; operação bloqueada.")
     if portal in target["portals"]: raise Refused("Esse target já possui portal nessa interface.")
-    if any(portal in t["portals"] for t in targets if t["iqn"] != iqn): raise Refused("Essa interface já está vinculada a outro target iSCSI.")
     available = {p["address"]: p["interface"] for p in iscsi_portals()}
     if portal not in available: raise Refused("Selecione somente um endereço ativo em interface dedicada, sem rota padrão.")
     return make_plan("portal", {"Ação": "Adicionar caminho de rede ao target/LUN existente", "IQN target": iqn,
                     "Novo portal dedicado:3260": f"{portal} ({available[portal]})", "Portais atuais preservados": target["portals"],
                     "Interrupção": "O portal atual e as sessões existentes não serão reiniciados; o novo listener será adicionado ao mesmo target.",
-                    "Impacto de segurança": "O target mantém a autenticação atual. Sem IQN iniciador e sem CHAP, qualquer host alcançável pela VLAN ligada a esta interface poderá acessar e gravar no LUN. Use somente rede iSCSI isolada.",
+                    "Compartilhamento": "O mesmo IP:3260 pode atender vários targets. Cada target continua separado pelo IQN e mantém sua própria política de ACL/CHAP.",
+                    "Impacto de segurança": "Sem IQN iniciador e sem CHAP, qualquer host alcançável pela VLAN dessa interface poderá acessar e gravar no LUN deste target. Use somente rede iSCSI isolada.",
                     "VMware": "Configure também o adaptador VMkernel e o caminho/Multi-Path no VMware para usar esta segunda interface."},
                     {"iqn": iqn, "portal": portal})
 
@@ -858,7 +858,6 @@ def execute(req):
         if not target: raise Refused("Target iSCSI não está mais carregado.")
         if not (Path("/sys/kernel/config/target/iscsi") / iqn / "tpgt_1").is_dir(): raise Refused("Grupo de portais do target mudou; nenhuma alteração foi feita.")
         if portal in target["portals"]: raise Refused("O portal já foi adicionado; nenhuma alteração foi feita.")
-        if any(portal in t["portals"] for t in targets if t["iqn"] != iqn): raise Refused("A interface foi vinculada a outro target; nenhuma alteração foi feita.")
         if portal not in available: raise Refused("A interface dedicada mudou ou ficou indisponível; nenhuma alteração foi feita.")
         configfs_np = Path("/sys/kernel/config/target/iscsi") / iqn / "tpgt_1" / "np" / (portal + ":3260")
         script = f"/iscsi/{iqn}/tpg1/portals create {portal} 3260\nexit\n"
@@ -870,7 +869,18 @@ def execute(req):
             if not any(p["address"] == portal for p in iscsi_portals()): raise Refused("A interface deixou de estar ativa durante a configuração.")
             if portal + ":3260" not in command(["ss", "-H", "-ltn"]): raise Refused("A porta 3260 não ficou em escuta no novo endereço.")
             saved_configs = [Path(p) for p in ("/etc/rtslib-fb-target/saveconfig.json", "/etc/target/saveconfig.json") if Path(p).is_file()]
-            if not saved_configs or not any(portal + ":3260" in cfg.read_text(encoding="utf-8") for cfg in saved_configs):
+            persisted = False
+            for cfg in saved_configs:
+                try:
+                    tree = read_json(cfg)
+                    persisted = persisted or any(
+                        t.get("wwn") == iqn and any(
+                            p.get("ip_address") == portal and int(p.get("port", 0)) == 3260
+                            for g in t.get("tpgs", []) for p in g.get("portals", []))
+                        for t in tree.get("targets", []))
+                except (OSError, ValueError, TypeError):
+                    continue
+            if not persisted:
                 raise Refused("Portal ativo, mas a configuração persistente não foi confirmada.")
             for cfg in saved_configs: os.chmod(cfg, 0o600)
         except Exception:
